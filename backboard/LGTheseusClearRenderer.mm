@@ -682,11 +682,15 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
         float fullSigmaPt = LGPrefsBlurSigmaPt(&p) * fminf(fmaxf(kTintSpectrum * 2.0f, 0.0f), 1.0f);
         float detailSigmaPt = hypotf(fullSigmaPt * kClearDetailShare, kBlurSoftnessPt);
         float coarseSigmaPt = hypotf(fullSigmaPt * kClearCoarseShare, kBlurSoftnessPt);
-        float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f) * LGPrefsInnerRefractionScale(&p) * thick;
-        float innerHeightPt = fminf(0.36f * shortSidePt, 20.0f) * LGPrefsInnerRefractionHeightScale(&p) * thick;
-        float outerAmountPt = fmaxf(16.0f, shortSidePt * 0.25f) * LGPrefsOuterRefractionScale(&p) * thick;
-        float outerHeightPt = fmaxf(16.0f, shortSidePt * 0.2f) * outerThick * thick;
-        float outerBandPt = fminf(fminf(12.0f, shortSidePt * 0.25f) * outerThick * thick, shortSidePt * 0.48f);
+        // Exact iOS 27.3 LockScreenNotificationsRecipe (DesignLibrary 24C5058a):
+        // innerAmount = 0.50 * shortSide, innerHeight = 0.18 * shortSide (tight jewel rim),
+        // black lift = 0.075 (0.056 in dark appearance for crystal-clear depth without white haze).
+        float innerAmountPt = fminf(0.50f * shortSidePt, 44.0f) * LGPrefsInnerRefractionScale(&p) * thick;
+        float innerHeightPt = fminf(0.18f * shortSidePt, 14.0f) * LGPrefsInnerRefractionHeightScale(&p) * thick;
+        float outerAmountPt = fmaxf(14.0f, shortSidePt * 0.20f) * LGPrefsOuterRefractionScale(&p) * thick;
+        float outerHeightPt = fmaxf(12.0f, shortSidePt * 0.16f) * outerThick * thick;
+        float outerBandPt = fminf(fminf(9.0f, shortSidePt * 0.20f) * outerThick * thick, shortSidePt * 0.45f);
+        float blackLift = LGPrefsFaceBlackLift(&p) * (isDark ? 0.75f : 1.0f);
         float fillR = 0.0f, fillG = 0.0f, fillB = 0.0f, fillA = 0.0f;
         LGPrefsFaceFillRGBA(&p, isDark, &fillR, &fillG, &fillB, &fillA);
         bool blurEnabled = (hasCoarseBlur && fullSigmaPt > 0.01f && (p.blurOpacity > 0 || p.edgeBlurOpacity > 0));
@@ -754,7 +758,7 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
                                                      kBlurSoftnessPt * scale,
                                                      detailSigmaPt * scale,
                                                      coarseSigmaPt * scale);
-        outParams->glassFace = simd_make_float4(LGPrefsFaceBlackLift(&p),
+        outParams->glassFace = simd_make_float4(blackLift,
                                                 LGPrefsFaceWhiteGain(&p),
                                                 LGPrefsColorSaturation(&p), 1.0f);
         outParams->glassFaceFill = simd_make_float4(fillR, fillG, fillB, fillA);

@@ -48,18 +48,27 @@ int main(void) {
         LGGlassPrefs p = LGDefaultPrefs();
         assert(p.version == LG_PREFS_VERSION);
         assert(p.enableNotification == 1 && p.enableFolder == 1 && p.enableDock == 1);
-        // Notification defaults == 0.1.3 parity
-        assert(fabsf(LGPrefsBlurSigmaPt(&p) - 1.31f) < 1e-4f);
-        assert(fabsf(LGPrefsEdgeWidthPt(&p) - 10.0f) < 1e-4f);
-        assert(fabsf(LGPrefsEdgeGlowGain(&p) - 1.3f) < 1e-4f);
-        assert(fabsf(LGPrefsEdgeGlowMix(&p) - 0.8f) < 1e-4f);
-        assert(fabsf(LGPrefsShadowOpacity(&p) - 0.0156f) < 1e-5f);
-        assert(fabsf(LGPrefsShadowRadiusPt(&p) - 2.8f) < 1e-4f);
-        assert(fabsf(LGPrefsShadowOffsetYPt(&p) - 8.03f) < 1e-4f);
+        // Notification defaults == iOS 27.3 LockScreenNotificationsRecipe calibrated
+        assert(fabsf(LGPrefsBlurSigmaPt(&p) - 1.50f) < 1e-4f);
+        assert(fabsf(LGPrefsEdgeWidthPt(&p) - 8.0f) < 1e-4f);
+        assert(fabsf(LGPrefsFaceBlackLift(&p) - 0.075f) < 1e-4f);
+        assert(fabsf(LGPrefsFaceWhiteGain(&p) - 1.15f) < 1e-4f);
+        assert(fabsf(LGPrefsEdgeGlowGain(&p) - 0.85f) < 1e-4f);
+        assert(fabsf(LGPrefsEdgeGlowMix(&p) - 0.72f) < 1e-4f);
+        assert(fabsf(LGPrefsEdgeGlowWidthScale(&p) - 0.72f) < 1e-4f);
+        assert(fabsf(LGPrefsHighlightGain(&p) - 1.12f) < 1e-4f);
+        assert(fabsf(LGPrefsHighlightBias(&p) - 0.14f) < 1e-4f);
+        assert(fabsf(LGPrefsInnerSoftShadeGain(&p) - 0.70f) < 1e-4f);
+        assert(fabsf(LGPrefsShadowOpacity(&p) - 0.022f) < 1e-5f);
+        assert(fabsf(LGPrefsShadowRadiusPt(&p) - 4.0f) < 1e-4f);
+        assert(fabsf(LGPrefsShadowOffsetYPt(&p) - 6.0f) < 1e-4f);
         assert(fabsf(LGPrefsGlassThicknessScale(&p) - 1.0f) < 1e-5f);
-        assert(fabsf(LGPrefsChromaticBandPt(&p) - 9.0f) < 1e-4f);
+        assert(fabsf(LGPrefsChromaticSplitPt(&p) - 1.10f) < 1e-4f);
+        assert(fabsf(LGPrefsChromaticBandPt(&p) - 7.0f) < 1e-4f);
         assert(fabsf(LGPrefsGlassVisibilityBlend(&p) - 1.0f) < 1e-5f);
         assert(fabsf(LGPrefsRearStackOpacityScale(&p) - 1.0f) < 1e-5f);
+        assert(fabsf(LGPrefsRearStackFillAlpha(&p, false) - 0.11f) < 1e-4f);
+        assert(fabsf(LGPrefsRearStackFillAlpha(&p, true) - 0.14f) < 1e-4f);
         // Folder defaults == 0.1.3 parity
         assert(fabsf(LGPrefsFolderThicknessScale(&p) - 1.0f) < 1e-5f);
         assert(fabsf(LGPrefsFolderBlurSigmaPt(&p) - 1.31f) < 1e-4f);
@@ -136,19 +145,25 @@ int main(void) {
         assert(LGDockRenderDark(false, false, true) == true);
     }
 
-    // 5. Stack geometry (normal, flush, tucked, taller rear card, separate non-overlapping)
+    // 5. Stack geometry (normal, flush, tucked, taller rear card above/below, separate non-overlapping)
     {
         LGStackRect front = {16, 100, 360, 80};
         LGStackRect rearNormal = {28, 110, 336, 80};
         LGStackRect rearFlush  = {28, 100, 336, 80};
         LGStackRect rearTucked = {36, 104, 320, 68};
         LGStackRect rearTall   = {28, 108, 336, 139};
+        // Tall 4-line notification stacked behind shorter 1-line front card (rear.y well above front.y)
+        LGStackRect frontShort = {16, 650, 360, 72};
+        LGStackRect rearTallBehindShort = {28, 592, 336, 140};
+        LGStackRect rearDepth2 = {40, 668, 312, 72};
         LGStackRect nextCard   = {16, 192, 360, 80};
         LGStackRect aboveCard  = {16, 10, 360, 80};
         assert(LGStackCoversRear(front, rearNormal));
         assert(LGStackCoversRear(front, rearFlush));
         assert(LGStackCoversRear(front, rearTucked));
         assert(LGStackCoversRear(front, rearTall));
+        assert(LGStackCoversRear(frontShort, rearTallBehindShort));
+        assert(LGStackCoversRear(frontShort, rearDepth2));
         assert(!LGStackCoversRear(front, nextCard));
         assert(!LGStackCoversRear(front, aboveCard));
     }

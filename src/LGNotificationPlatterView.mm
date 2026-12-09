@@ -545,7 +545,9 @@ void LGNotificationReloadAllPlatterPrefs(void) {
         _rearMaskLayer.fillRule = kCAFillRuleEvenOdd;
         _rearMaskLayer.fillColor = UIColor.blackColor.CGColor;
     }
-    CGRect hole = CGRectInset(_rearCutoutRect, 0.5, 0.5);
+    // Cut out the exact covering front card footprint (zero inward shrink so no
+    // rear fill pixel ever bleeds inside the front card's CABackdropLayer capture).
+    CGRect hole = _rearCutoutRect;
     if (hole.size.width <= 1.0 || hole.size.height <= 1.0) {
         if (_rearStackLayer.mask) {
             [CATransaction begin];
@@ -556,7 +558,7 @@ void LGNotificationReloadAllPlatterPrefs(void) {
         return;
     }
     CGFloat maxHoleRadius = MIN(CGRectGetWidth(hole), CGRectGetHeight(hole)) * 0.5;
-    CGFloat holeRadius = MIN(MAX(_rearCutoutRadius - 0.5, 0.0), maxHoleRadius);
+    CGFloat holeRadius = MIN(MAX(_rearCutoutRadius, 0.0), maxHoleRadius);
     UIBezierPath *maskPath = [UIBezierPath bezierPathWithRect:bounds];
     UIBezierPath *holePath = [UIBezierPath bezierPathWithRoundedRect:hole cornerRadius:holeRadius];
     [maskPath appendPath:holePath];
@@ -580,10 +582,14 @@ void LGNotificationReloadAllPlatterPrefs(void) {
         [self.layer insertSublayer:_rearStackLayer atIndex:0];
     }
     LGGlassPrefs p = LGCurrentPrefs();
+    // Ultra-sheer iOS 27.3 translucent peeking lip: eliminates milky white slabs
+    // on stacked rear cards while preserving crisp glass edge definition.
     CGFloat baseFill = (_notificationStackDepth >= 2)
-        ? (isDark ? 0.14 : 0.18)
-        : (isDark ? 0.22 : 0.26);
-    CGFloat baseBorder = (_notificationStackDepth >= 2) ? 0.14 : 0.22;
+        ? (isDark ? 0.08 : 0.06)
+        : (isDark ? 0.14 : 0.11);
+    CGFloat baseBorder = (_notificationStackDepth >= 2)
+        ? (isDark ? 0.15 : 0.18)
+        : (isDark ? 0.26 : 0.30);
     CGFloat fillAlpha = MIN(baseFill * (CGFloat)LGPrefsRearStackOpacityScale(&p), 0.90);
     CGFloat borderAlpha = MIN(baseBorder * (CGFloat)LGPrefsRearStackBorderScale(&p), 0.95);
     BOOL dirty = _rearStackLayer.hidden ||
@@ -595,8 +601,8 @@ void LGNotificationReloadAllPlatterPrefs(void) {
                  fabs(_lastRearBorderAlpha - borderAlpha) > 0.002;
     if (dirty) {
         UIColor *fill = isDark
-            ? [UIColor colorWithWhite:0.08 alpha:fillAlpha]
-            : [UIColor colorWithWhite:0.96 alpha:fillAlpha];
+            ? [UIColor colorWithWhite:0.05 alpha:fillAlpha]
+            : [UIColor colorWithWhite:1.00 alpha:fillAlpha];
         UIColor *border = [UIColor colorWithWhite:1.0 alpha:borderAlpha];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];

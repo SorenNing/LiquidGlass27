@@ -15,7 +15,7 @@ def main():
     ctrl = dict(line.split(': ', 1) for line in (P / 'control').read_text().splitlines() if ': ' in line)
     assert ctrl['Package'] == 'com.ning.liquidglass27'
     assert ctrl['Name'] == 'LiquidGlass 27'
-    assert ctrl['Version'] == '0.1.4'
+    assert ctrl['Version'] == '0.1.5'
     assert ctrl['Author'] == 'Ning' and ctrl['Maintainer'] == 'Ning'
     conflicts = {c.strip() for c in ctrl['Conflicts'].split(',')}
     for old in ('com.ning.liquidnotification', 'com.ning.notificationplatterglass',
@@ -24,7 +24,7 @@ def main():
 
     cfg = json.loads((P / 'packaging/config.json').read_text())
     assert cfg['package'] == 'com.ning.liquidglass27'
-    assert cfg['version'] == '0.1.4'
+    assert cfg['version'] == '0.1.5'
     assert cfg['author'] == 'Ning' and cfg['maintainer'] == 'Ning'
 
     # Filter plists
@@ -63,7 +63,7 @@ def main():
             all_slider_keys.add(key)
     assert len(all_slider_keys) == 42
     info_plist = plistlib.loads((P / 'prefs/Resources/Info.plist').read_bytes())
-    assert info_plist['CFBundleShortVersionString'] == '0.1.4'
+    assert info_plist['CFBundleShortVersionString'] == '0.1.5'
     assert info_plist['NSPrincipalClass'] == 'LGPrefsController'
     assert 'NSMutableArray *_specifiers' not in prefs_mm
     assert '[self valueForKey:@"_specifiers"]' in prefs_mm
@@ -94,6 +94,9 @@ def main():
     assert 'win.hidden || win.alpha <= 0.01' not in npv, 'Regression: deactivating on win.hidden kills lockscreen camera/notifications'
     assert 'CGRectIntersectsRect(frame, visibleBounds)' not in nh, 'Regression: offscreen stack reset causes triple-glass whiteout'
     assert 'LNUpdateViewportCulling' not in nh, 'Regression: per-scroll viewport culling causes flicker/stutter'
+    assert '"isGrouped"' not in nh, 'Regression: gating stack detection on isGrouped breaks multi-app Lock Screen Stack mode'
+    assert 'CGRectInset(_rearCutoutRect, 0.5, 0.5)' not in npv, 'Regression: shrinking cutout hole leaks rear fill into front card backdrop'
+    assert 'LNRefreshStackListNow' in nh, 'Missing synchronous stack refresh to prevent 1-frame whiteout flash'
     assert 'LGRefreshAllTrackedActionGlass' in nag and 'LGRefreshAllTrackedActionGlass' in nh
     assert '@selector(setEnabled:)' in nag, 'Missing setEnabled: hook on CSQuickActionsButton'
 
@@ -168,7 +171,7 @@ def main():
     assert 'push:' not in wf and 'pull_request:' not in wf
     assert 'macos-15-intel' in wf
 
-    print('CONTRACTS OK: LiquidGlass 27 0.1.4 unified single-engine invariants verified')
+    print('CONTRACTS OK: LiquidGlass 27 0.1.5 unified single-engine invariants verified')
 
 
 if __name__ == '__main__':

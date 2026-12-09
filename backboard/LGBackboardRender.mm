@@ -378,7 +378,7 @@ static void LGRenderDiagnostic(LGRenderFailure reason, uint32_t slot, LGRenderSn
             @"commandHasDevice": @(snapshot.commandHasDevice),
             @"commandStatus": @(snapshot.commandStatus)
         }];
-        NSDictionary *report = @{@"version": @"0.1.4", @"engine": @"LiquidGlass27-Unified",
+        NSDictionary *report = @{@"version": @"0.1.5", @"engine": @"LiquidGlass27-Unified",
                                  @"policy": @"skip-frame-retain-replacement", @"events": events};
         NSData *data = [NSJSONSerialization dataWithJSONObject:report options:0 error:nil];
         [data writeToFile:@LG_RENDER_DIAGNOSTIC_PATH options:NSDataWritingAtomic error:nil];

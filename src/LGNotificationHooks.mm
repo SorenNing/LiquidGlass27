@@ -35,7 +35,9 @@
 @interface LNStackListState : NSObject
 @property(nonatomic, strong) NSHashTable<LGNotificationPlatterView *> *cards;
 @property(nonatomic) BOOL refreshPending;
+@property(nonatomic) BOOL refreshing;
 @property(nonatomic) BOOL hasAnyStackedCard;
+@property(nonatomic) CFTimeInterval lastRefreshTime;
 @property(nonatomic) CGPoint lastViewportOffset;
 @property(nonatomic) CGSize lastViewportSize;
 @property(nonatomic) BOOL hasViewportSample;
@@ -87,7 +89,6 @@ static NSUInteger LNScanGeneration = 0;
 
 // Forward declarations for all static helpers
 static id LNReadObjectGetter(id target, const char *name);
-static BOOL LNReadBoolGetter(id target, const char *name, BOOL fallback);
 static void LNSetMaterialBackdropLayerPaused(CALayer *layer, BOOL paused, unsigned depth);
 static void LNSetMaterialBackdropPaused(UIView *material, BOOL paused);
 static void LNProbeLegibilityFromList(UIView *list);
@@ -112,6 +113,7 @@ static BOOL LNStackCellDrawsAbove(UIView *front, UIView *rear, UIView *list);
 static void LNRestoreRearStackContent(LNStackRegistration *entry);
 static void LNApplyRearStackContent(LNStackRegistration *entry, LGNotificationPlatterView *overlay, NSUInteger depth);
 static void LNRefreshStackList(UIView *list, LNStackListState *state);
+static void LNRefreshStackListNow(UIView *list);
 static void LNScheduleStackRefresh(UIView *list);
 static void LNUntrackStackOverlay(LGNotificationPlatterView *overlay);
 static void LNTrackStackOverlay(UIView *material, UIView *platter, LGNotificationPlatterView *overlay);
@@ -155,17 +157,6 @@ static id LNReadObjectGetter(id target, const char *name) {
     method_getReturnType(method, ret, sizeof(ret));
     if (ret[0] != '@') return nil;
     return ((id (*)(id, SEL))objc_msgSend)(target, sel);
-}
-
-static BOOL LNReadBoolGetter(id target, const char *name, BOOL fallback) {
-    if (!target || !name) return fallback;
-    SEL sel = sel_registerName(name);
-    Method method = class_getInstanceMethod(object_getClass(target), sel);
-    if (!method || method_getNumberOfArguments(method) != 2) return fallback;
-    char ret[16] = {0};
-    method_getReturnType(method, ret, sizeof(ret));
-    if (ret[0] != 'B' && ret[0] != 'c') return fallback;
-    return ((BOOL (*)(id, SEL))objc_msgSend)(target, sel);
 }
 
 static void LNSetMaterialBackdropLayerPaused(CALayer *layer, BOOL paused, unsigned depth) {
@@ -440,32 +431,57 @@ static BOOL LNIsTargetMaterial(UIView *view) {
            [description containsString:@"platters"];
 }
 
-static UIView *LNStackListForCell(UIView *cell) {
-    if (!LNStackListClass) return nil;
-    for (UIView *view = cell.superview; view; view = view.superview) {
-        if ([view isKindOfClass:LNStackListClass]) return view;
+// Walk all the way up to the OUTERMOST NCNotificationListView (the root master list).
+// On iOS 17 Lock Screen "Stack" display mode, each app lives in its own inner
+// NCNotificationListView (cards.count == 1, isGrouped == NO) nested inside the outer
+// root NCNotificationListView. Unifying at the outermost list allows both single-app
+// grouped stacks AND multi-app Lock Screen stacks to be adjudicated together.
+static UIView *LNStackListForCell(UIView *view) {
+    if (!LNStackListClass || !view) return nil;
+    UIView *outermost = nil;
+    for (UIView *node = view; node; node = node.superview) {
+        if ([node isKindOfClass:LNStackListClass]) outermost = node;
     }
-    return nil;
+    return outermost;
 }
 
 static BOOL LNStackViewVisible(UIView *view, UIView *list) {
-    if (!list.window || view.window != list.window) return NO;
+    if (!view || !list) return NO;
+    if (view.window != list.window) return NO;
     for (UIView *node = view; node; node = node.superview) {
-        if (node.hidden || node.layer.hidden || node.alpha <= 0.01 || node.layer.opacity <= 0.01) return NO;
         if (node == list) return YES;
+        if (node.hidden || node.layer.hidden || node.alpha <= 0.01 || node.layer.opacity <= 0.01) return NO;
     }
     return NO;
 }
 
+// Fast zero-allocation Lowest Common Ancestor (LCA) CoreAnimation painter-order check.
+// Handles both sibling cells inside a single group list AND cells across nested
+// child NCNotificationListViews in multi-app Lock Screen Stack mode.
 static BOOL LNStackCellDrawsAbove(UIView *front, UIView *rear, UIView *list) {
     CALayer *scope = list.layer;
-    for (CALayer *a = front.layer; a && a != scope; a = a.superlayer) {
-        CALayer *parent = a.superlayer;
+    CALayer *chainA[32];
+    NSUInteger lenA = 0;
+    for (CALayer *a = front.layer; a && a != scope && lenA < 32; a = a.superlayer) {
+        chainA[lenA++] = a;
+    }
+    for (CALayer *b = rear.layer; b && b != scope; b = b.superlayer) {
+        CALayer *parent = b.superlayer;
         if (!parent) break;
-        for (CALayer *b = rear.layer; b && b != scope; b = b.superlayer) {
-            if (b.superlayer != parent) continue;
-            if (a == b || !isfinite(a.zPosition) || !isfinite(b.zPosition)) return NO;
-            if (a.zPosition != b.zPosition) return a.zPosition > b.zPosition;
+        for (NSUInteger i = 0; i < lenA; ++i) {
+            CALayer *a = chainA[i];
+            if (a.superlayer != parent) continue;
+            if (a == b) return NO;
+            CGFloat za = a.zPosition;
+            CGFloat zb = b.zPosition;
+            if (isfinite(za) && isfinite(zb) && fabs(za - zb) > 1e-4) {
+                return za > zb;
+            }
+            CGFloat m43a = a.transform.m43;
+            CGFloat m43b = b.transform.m43;
+            if (isfinite(m43a) && isfinite(m43b) && fabs(m43a - m43b) > 1e-4) {
+                return m43a > m43b;
+            }
             NSArray<CALayer *> *siblings = parent.sublayers;
             NSUInteger ai = [siblings indexOfObjectIdenticalTo:a];
             NSUInteger bi = [siblings indexOfObjectIdenticalTo:b];
@@ -504,8 +520,8 @@ static void LNApplyRearStackContent(LNStackRegistration *entry, LGNotificationPl
     UIView *material = entry.material;
     if (!entry.dimmedViews) entry.dimmedViews = [NSHashTable weakObjectsHashTable];
 
-    // Fade foreground content views inside rear stacked cards so text/avatars/timestamps
-    // never bleed through the front card's transparent liquid glass. Never hide platter/overlay.
+    // Fade foreground content views AND system stack-dimming overlays inside rear stacked
+    // cards so neither text nor milky system dimming layers ever bleed through the front card.
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     UIView *containers[2] = { shortLook, platter };
@@ -523,27 +539,39 @@ static void LNApplyRearStackContent(LNStackRegistration *entry, LGNotificationPl
             [entry.dimmedViews addObject:child];
         }
     }
+    UIView *shortLookParent = shortLook.superview;
+    if (shortLookParent) {
+        for (UIView *sib in shortLookParent.subviews) {
+            if (sib == shortLook || sib == platter || sib == overlay || sib == material) continue;
+            if (overlay && [overlay isDescendantOfView:sib]) continue;
+            if (shortLook && [shortLook isDescendantOfView:sib]) continue;
+            const char *cls = class_getName([sib class]);
+            if (cls && (strstr(cls, "Dimming") != NULL || strstr(cls, "Material") != NULL || strstr(cls, "Background") != NULL)) {
+                if (!objc_getAssociatedObject(sib, LNStackOrigAlphaKey)) {
+                    objc_setAssociatedObject(sib, LNStackOrigAlphaKey, @(sib.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                if (sib.alpha > 0.001) sib.alpha = 0.0;
+                [entry.dimmedViews addObject:sib];
+            }
+        }
+    }
     [CATransaction commit];
     entry.contentDimmed = YES;
 }
 
 static void LNRefreshStackList(UIView *list, LNStackListState *state) {
     state.refreshPending = NO;
-    if (!state.cards.count) return;
+    if (state.refreshing || !state.cards.count) return;
+    // Never reset stacked cards to depth=0 when CoverSheet temporarily detaches/hides the window:
+    // keeping last known depth avoids triple-backdrop whiteout bursts on screen wake.
+    if (!list.window) return;
+    state.refreshing = YES;
+    state.lastRefreshTime = CACurrentMediaTime();
+
     NSArray<LGNotificationPlatterView *> *cards = state.cards.allObjects;
-    BOOL grouped = LNReadBoolGetter(list, "isGrouped", NO);
-    if (!grouped) {
-        // Expanded / ungrouped list: O(N) immediate reset, zero convertRect overhead.
-        for (LGNotificationPlatterView *overlay in cards) {
-            LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
-            if (entry) LNApplyDepthToEntry(entry, overlay, 0);
-            else overlay.notificationStackDepth = 0;
-        }
-        return;
-    }
-    // Evaluate stack geometry in list-local coordinates regardless of window viewport
-    // intersection: resetting rear cards to depth=0 when CoverSheet dismisses/scrolls
-    // offscreen re-enables stacked CABackdropLayers and causes triple-glass whiteout.
+    // Always evaluate geometric overlap + LCA z-order in root-list coordinates without
+    // gating on `isGrouped`: multi-app Lock Screen "Stack" mode has `isGrouped == NO` on the
+    // outer list, while expanded unstacked cards have zero vertical overlap and get depth == 0.
     enum { kMaxVisibleStackCards = 64 };
     LGNotificationPlatterView *__strong visibleOverlays[kMaxVisibleStackCards] = {nil};
     LNStackRegistration *__strong visibleEntries[kMaxVisibleStackCards] = {nil};
@@ -585,6 +613,8 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
                     view.notificationStackDepth = 0;
                 }
             }
+            state.hasAnyStackedCard = NO;
+            state.refreshing = NO;
             return;
         }
         visibleOverlays[count] = overlay;
@@ -594,8 +624,8 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
         ++count;
     }
 
-    // Strict geometric + z-order coverage adjudication: a front card with no visible
-    // sibling drawn above and covering it is mathematically guaranteed depth == 0.
+    // Strict geometric + LCA z-order coverage adjudication: a front card with no visible
+    // card drawn above and covering it is mathematically guaranteed depth == 0.
     BOOL anyStacked = NO;
     for (NSUInteger rear = 0; rear < count; ++rear) {
         NSUInteger depth = 0;
@@ -624,6 +654,14 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
         }
     }
     state.hasAnyStackedCard = anyStacked;
+    state.refreshing = NO;
+}
+
+static void LNRefreshStackListNow(UIView *list) {
+    if (!list) return;
+    LNStackListState *state = objc_getAssociatedObject(list, LNStackListStateKey);
+    if (!state || !state.cards.count) return;
+    LNRefreshStackList(list, state);
 }
 
 static void LNScheduleStackRefresh(UIView *list) {
@@ -648,7 +686,7 @@ static void LNUntrackStackOverlay(LGNotificationPlatterView *overlay) {
     objc_setAssociatedObject(overlay, LNStackRegistrationKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     overlay.viewportCulled = NO;
     overlay.notificationStackDepth = 0;
-    if (list && LNReadBoolGetter(list, "isGrouped", NO)) LNScheduleStackRefresh(list);
+    if (list) LNScheduleStackRefresh(list);
 }
 
 static void LNTrackStackOverlay(UIView *material, UIView *platter, LGNotificationPlatterView *overlay) {
@@ -670,7 +708,8 @@ static void LNTrackStackOverlay(UIView *material, UIView *platter, LGNotificatio
     LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
     if (entry && entry.list == list && entry.cell == cell && entry.material == material &&
         entry.platter == platter && entry.shortLook == shortLook) {
-        if (LNReadBoolGetter(list, "isGrouped", NO)) {
+        LNStackListState *existing = objc_getAssociatedObject(list, LNStackListStateKey);
+        if (existing && existing.cards.count >= 2) {
             LNScheduleStackRefresh(list);
         } else if (overlay.notificationStackDepth != 0 || entry.contentDimmed) {
             LNApplyDepthToEntry(entry, overlay, 0);
@@ -694,7 +733,8 @@ static void LNTrackStackOverlay(UIView *material, UIView *platter, LGNotificatio
     if (!LNTrackedStackLists) LNTrackedStackLists = [NSHashTable weakObjectsHashTable];
     [LNTrackedStackLists addObject:list];
     [state.cards addObject:overlay];
-    if (LNReadBoolGetter(list, "isGrouped", NO)) {
+    if (state.cards.count >= 2) {
+        LNRefreshStackListNow(list);
         LNScheduleStackRefresh(list);
     } else if (overlay.notificationStackDepth != 0) {
         LNApplyDepthToEntry(entry, overlay, 0);
@@ -704,42 +744,25 @@ static void LNTrackStackOverlay(UIView *material, UIView *platter, LGNotificatio
 static void LNStackListLayout(id self, SEL cmd) {
     if (LNOrigStackListLayout) ((void (*)(id, SEL))LNOrigStackListLayout)(self, cmd);
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
-    UIView *list = (UIView *)self;
-    LNStackListState *state = objc_getAssociatedObject(list, LNStackListStateKey);
-    if (state && state.cards.count) {
-        if (LNReadBoolGetter(list, "isGrouped", NO)) {
-            LNScheduleStackRefresh(list);
-        } else if (state.hasAnyStackedCard) {
-            for (LGNotificationPlatterView *overlay in state.cards.allObjects) {
-                LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
-                if (overlay.notificationStackDepth != 0 || entry.contentDimmed) {
-                    if (entry) LNApplyDepthToEntry(entry, overlay, 0);
-                    else overlay.notificationStackDepth = 0;
-                }
-            }
-            state.hasAnyStackedCard = NO;
-        }
+    UIView *rootList = LNStackListForCell((UIView *)self);
+    if (!rootList) return;
+    LNStackListState *state = objc_getAssociatedObject(rootList, LNStackListStateKey);
+    if (!state || state.cards.count < 2) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - state.lastRefreshTime >= 0.014) {
+        LNRefreshStackList(rootList, state);
+    } else {
+        LNScheduleStackRefresh(rootList);
     }
 }
 
 static void LNStackListSetGroupedHook(id self, SEL cmd, BOOL grouped) {
     if (LNOrigStackListSetGrouped) ((void (*)(id, SEL, BOOL))LNOrigStackListSetGrouped)(self, cmd, grouped);
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
-    UIView *list = (UIView *)self;
-    LNStackListState *state = objc_getAssociatedObject(list, LNStackListStateKey);
-    if (!state || !state.cards.count) return;
-    if (!grouped) {
-        if (state.hasAnyStackedCard) {
-            for (LGNotificationPlatterView *overlay in state.cards.allObjects) {
-                LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
-                if (entry) LNApplyDepthToEntry(entry, overlay, 0);
-                else overlay.notificationStackDepth = 0;
-            }
-            state.hasAnyStackedCard = NO;
-        }
-    } else {
-        LNScheduleStackRefresh(list);
-    }
+    UIView *rootList = LNStackListForCell((UIView *)self);
+    if (!rootList) return;
+    LNRefreshStackListNow(rootList);
+    LNScheduleStackRefresh(rootList);
 }
 
 static void LNStackListLayoutGroupedHook(id self, SEL cmd, id view, NSUInteger index,
@@ -749,12 +772,10 @@ static void LNStackListLayoutGroupedHook(id self, SEL cmd, id view, NSUInteger i
             self, cmd, view, index, isExisting, leadingHeight);
     }
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
-    UIView *list = (UIView *)self;
-    LNStackListState *state = objc_getAssociatedObject(list, LNStackListStateKey);
-    if (!state || !state.cards.count) return;
-    if (LNReadBoolGetter(list, "isGrouped", NO)) {
-        LNScheduleStackRefresh(list);
-    }
+    UIView *rootList = LNStackListForCell((UIView *)self);
+    if (!rootList) return;
+    LNRefreshStackListNow(rootList);
+    LNScheduleStackRefresh(rootList);
 }
 
 static void LNShortLookDimmingHook(id self, SEL cmd, CGAffineTransform transform) {
@@ -763,13 +784,21 @@ static void LNShortLookDimmingHook(id self, SEL cmd, CGAffineTransform transform
     }
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
     UIView *shortLook = (UIView *)self;
-    UIView *list = LNStackListForCell(shortLook);
-    if (!list) return;
-    LNStackListState *state = objc_getAssociatedObject(list, LNStackListStateKey);
+    UIView *rootList = LNStackListForCell(shortLook);
+    if (!rootList) return;
+    LNStackListState *state = objc_getAssociatedObject(rootList, LNStackListStateKey);
     if (!state || !state.cards.count) return;
-    if (LNReadBoolGetter(list, "isGrouped", NO)) {
-        LNScheduleStackRefresh(list);
+    // Immediately re-suppress system _stackDimmingView if this shortLook is a rear card,
+    // and synchronously adjudicate the stack so newly tucked cards never flash white.
+    for (LGNotificationPlatterView *overlay in state.cards.allObjects) {
+        LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
+        if (entry.shortLook == shortLook && overlay.notificationStackDepth > 0) {
+            LNApplyRearStackContent(entry, overlay, overlay.notificationStackDepth);
+            break;
+        }
     }
+    LNRefreshStackListNow(rootList);
+    LNScheduleStackRefresh(rootList);
 }
 
 static void LNGroupListSetLegibilityHook(id self, SEL cmd, id settings) {

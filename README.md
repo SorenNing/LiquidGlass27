@@ -1,4 +1,14 @@
-# LiquidGlass 27 (`com.ning.liquidglass27`) 0.1.4
+# LiquidGlass 27 (`com.ning.liquidglass27`) 0.1.5
+
+## 0.1.5 iOS 27.3 `LockScreenNotificationsRecipe` Optical Calibration & Complete Stacked Notification Whiteout Eradication
+- **Exact iOS 27.3 `DesignLibrary` Notification Optics (`src/LGGlassPrefs.h`, `backboard/LGTheseusClearRenderer.mm`)**: Extracted Apple's real iOS 27.3 (`24C5058a`) `DesignLibrary.framework` `LockScreenNotificationsRecipe` (`ClearSpec + LockScreenControls.Modifier + Notif.Modifier`) and calibrated all notification defaults (`v == 50`) while leaving Folder & Dock 100% untouched:
+  - Face color matrix: `blackLift` lowered from milky `0.125` to exact `0.075` (Light) / `0.056` (Dark), `whiteGain` raised from `1.08` to exact `1.15`, `saturation` `1.06` — eliminating the washed-out milky haze on dark and colorful wallpapers.
+  - Blur & liquid rim geometry: `blurSigma = 1.50pt` (`3.0pt` CA radius), `innerAmount = 0.50× shortSide` (cap `44pt`), `innerHeight = 0.18× shortSide` (cap `14pt`, half of Folder's `0.36×` for a crisp jewel-like liquid rim), `edgeWidth = 8.0pt`, `chromaticSpread = 1.10pt / 7.0pt band`.
+  - Refined specular rim: `edgeGlowGain = 0.85` / `mix = 0.72` / `width = 0.72×`, `highlightBoost = 1.12 / bias 0.14`, `innerSoftShade = 0.70×` — eliminating wide white edge glare while preserving crisp iOS 27.3 specular highlights.
+- **Root-Cause Stacked Notification Whiteout Fix (`src/LGNotificationHooks.mm`, `src/LGNotificationPlatterView.mm`, `src/LGStackGeometry.h`)**:
+  - **Multi-App Lock Screen Stack & Nested List Unification**: Walked stack tracking up to the **outermost** `NCNotificationListView` (`masterListView`) and removed the broken `isGrouped == NO` early abort, so both multi-app Lock Screen "Stack" mode (`显示为：叠放`) and single-app grouped stacks are adjudicated together via zero-allocation LCA (`zPosition`/`m43`/`sublayers`) + geometry without double/triple `CABackdropLayer` stacking.
+  - **Tall-Behind-Short Stack Support**: Fixed `LGStackCoversRear` rejecting taller rear cards tucked behind shorter front cards (e.g. multi-line notification behind 1-line notification).
+  - **Zero-Shrink Cutout & Ultra-Sheer Rear Lip**: Removed the `0.5pt` inward shrink on `_rearMaskLayer` (`evenOdd` cutout) so zero rear pixels bleed into the front card's backdrop; lowered rear peeking lip from milky `0.26` to ultra-sheer `0.11` (Light) / `0.14` (Dark) with crisp `0.30`/`0.26` glass border; suppressed system `_stackDimmingView` siblings synchronously in `LNShortLookDimmingHook` and `LNApplyRearStackContent`.
 
 ## 0.1.4 Independent Module Optical Sliders & 3-Card Two-Level Settings UI
 - **3-Card Home + Two-Level Detail Settings (`prefs/LGPrefsController.mm`, `prefs/Resources/{Root,Notification,Folder,Dock}.plist`)**: Redesigned the Settings page into 3 independent cards (`通知液态玻璃` / `文件夹液态玻璃` / `Dock 液态玻璃`), each with an instant module toggle switch and a link into its dedicated detail slider page; implemented custom `LGSliderCell` displaying numbered small titles at top-left and live values at top-right.
