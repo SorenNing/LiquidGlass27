@@ -349,6 +349,8 @@ void LGNotificationReloadAllPlatterPrefs(void) {
 @property(nonatomic) CGFloat lastRearRadius;
 @property(nonatomic) BOOL lastRearIsDark;
 @property(nonatomic) NSUInteger lastRearDepth;
+@property(nonatomic) CGFloat lastRearFillAlpha;
+@property(nonatomic) CGFloat lastRearBorderAlpha;
 @property(nonatomic) CGRect rearCutoutRect;
 @property(nonatomic) CGFloat rearCutoutRadius;
 @property(nonatomic) CGRect lastRearMaskBounds;
@@ -395,6 +397,8 @@ void LGNotificationReloadAllPlatterPrefs(void) {
         _lastShadowRadius = -1.0;
         _lastRearBounds = CGRectNull;
         _lastRearRadius = -1.0;
+        _lastRearFillAlpha = -1.0;
+        _lastRearBorderAlpha = -1.0;
         _rearCutoutRect = CGRectNull;
         _rearCutoutRadius = 0.0;
         _lastRearMaskBounds = CGRectNull;
@@ -575,16 +579,21 @@ void LGNotificationReloadAllPlatterPrefs(void) {
         _rearStackLayer.borderWidth = 0.5;
         [self.layer insertSublayer:_rearStackLayer atIndex:0];
     }
+    LGGlassPrefs p = LGCurrentPrefs();
+    CGFloat baseFill = (_notificationStackDepth >= 2)
+        ? (isDark ? 0.14 : 0.18)
+        : (isDark ? 0.22 : 0.26);
+    CGFloat baseBorder = (_notificationStackDepth >= 2) ? 0.14 : 0.22;
+    CGFloat fillAlpha = MIN(baseFill * (CGFloat)LGPrefsRearStackOpacityScale(&p), 0.90);
+    CGFloat borderAlpha = MIN(baseBorder * (CGFloat)LGPrefsRearStackBorderScale(&p), 0.95);
     BOOL dirty = _rearStackLayer.hidden ||
                  !CGRectEqualToRect(_lastRearBounds, bounds) ||
                  fabs(_lastRearRadius - radius) > 0.01 ||
                  _lastRearIsDark != isDark ||
-                 _lastRearDepth != _notificationStackDepth;
+                 _lastRearDepth != _notificationStackDepth ||
+                 fabs(_lastRearFillAlpha - fillAlpha) > 0.002 ||
+                 fabs(_lastRearBorderAlpha - borderAlpha) > 0.002;
     if (dirty) {
-        CGFloat fillAlpha = (_notificationStackDepth >= 2)
-            ? (isDark ? 0.14 : 0.18)
-            : (isDark ? 0.22 : 0.26);
-        CGFloat borderAlpha = (_notificationStackDepth >= 2) ? 0.14 : 0.22;
         UIColor *fill = isDark
             ? [UIColor colorWithWhite:0.08 alpha:fillAlpha]
             : [UIColor colorWithWhite:0.96 alpha:fillAlpha];
@@ -601,6 +610,8 @@ void LGNotificationReloadAllPlatterPrefs(void) {
         _lastRearRadius = radius;
         _lastRearIsDark = isDark;
         _lastRearDepth = _notificationStackDepth;
+        _lastRearFillAlpha = fillAlpha;
+        _lastRearBorderAlpha = borderAlpha;
     }
     [self lg_updateRearStackMaskWithBounds:bounds];
 }

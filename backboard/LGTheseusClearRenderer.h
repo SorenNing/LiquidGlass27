@@ -263,9 +263,10 @@ static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRectsWithOrigin(
         // as long as at least one axis maintains normal geometry scale (or App Library pod).
         const bool isAppLibraryPod = (profile == LGProfileFolder &&
                                       gw >= 140.0f && gw <= 220.0f && fabsf(gw - gh) <= 4.0f);
+        const float expectedPodScale = (maxAxisScale > geomScale * 0.55f) ? geomScale : (geomScale * 0.5f);
         const bool singleAxisClip = (minAxisScale < maxAxisScale * 0.96f) && (maxAxisScale >= 0.40f);
         const bool dualAxisPodClip = hasWorldOrigin && isAppLibraryPod &&
-                                     (w + 2.0f < gw * geomScale || h + 2.0f < gh * geomScale);
+                                     (w + 2.0f < gw * expectedPodScale || h + 2.0f < gh * expectedPodScale);
 
         if (!hasWorldOrigin) {
             if ((w < 16.0f && gw > 8.0f) || (h < 16.0f && gh > 8.0f))
@@ -280,7 +281,7 @@ static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRectsWithOrigin(
                 return LGTheseusSurfaceNeedsRegion;
         }
 
-        scale = dualAxisPodClip ? geomScale : fminf(maxAxisScale, geomScale);
+        scale = dualAxisPodClip ? expectedPodScale : fminf(maxAxisScale, geomScale);
 
         if (singleAxisClip || dualAxisPodClip) {
             float expectedW = gw * scale;
@@ -376,6 +377,15 @@ BOOL LGTheseusRenderDockToDestination(id<MTLDevice> device,
                                       id<MTLTexture> destinationTexture,
                                       const LGGeometryState * _Nullable geometry,
                                       bool isDark);
+
+BOOL LGTheseusRenderDockToDestinationWithPrefs(id<MTLDevice> device,
+                                               id<MTLLibrary> _Nullable explicitLibrary,
+                                               id<MTLCommandBuffer> commandBuffer,
+                                               id<MTLTexture> sourceTexture,
+                                               id<MTLTexture> destinationTexture,
+                                               const LGGeometryState * _Nullable geometry,
+                                               bool isDark,
+                                               const LGGlassPrefs * _Nullable prefs);
 
 void LGTheseusRendererShutdown(void);
 

@@ -27,14 +27,19 @@ def main():
         assert 'constant float4& uvBounds [[buffer(2)]]' in text
         assert 'lgMapSubrectUV' in text
         assert 'lgNotifFrostSample' in text
-        assert 'lgFolderFrostSample' in text
+        assert 'lgFolderFrostSample' not in text, 'Folder must share unified 2-pass lgNotifFrostSample'
         assert 'lgNotifPlatterShadeAlpha' in text
-        assert 'lgHalfResBackdropClamped' in text
+        assert 'lgHalfResBackdropClamped' not in text, '25-tap 5x5 backdrop loop must stay removed'
+        assert 'if (LG_PROFILE_NOTIF || LG_PROFILE_FOLDER)' in text, 'Missing specialized low-power Notif/Folder fast path'
+        assert 'FAST INTERIOR SHORT-CIRCUIT' in text, 'Missing interior fast short-circuit'
         assert 'float2 lgClipSize = (params.lens26Blue1.z > 0.5)' in text
         assert 'float2 toUV = params.stretchScale / max(lgClipSize, float2(1.0));' in text
+        assert 'params.lens26Blue0.x' in text
+        assert 'params.lens26Blue0.y' in text
+        assert 'params.lens26Blue0.w' in text
         assert 'lnApplyAdaptiveLegibilityVeil' not in text
-        assert '0.48f' in text
-        assert '0.8f' in text
+        assert 'float glowGain = params.flexBigBlue.y;' in text
+        assert 'float glowMix  = clamp(params.flexBigBlue.z, 0.0f, 1.0f);' in text
         assert '1.3f' in text
         # Verify no undefined identifier regressions in taps line
         assert '((LG_PROFILE_NOTIF && params.glassRim.x > 0.0) ? 5 : LENS_SPECTRUM_TAPS)' in text

@@ -24,6 +24,7 @@ HARNESS = r'''
 #include "LGDockAppearance.h"
 #include "LGStackGeometry.h"
 #include "LGBackboardRouteTable.h"
+#include "LGExactCache.h"
 
 SURFACE_MAPPING_CODE
 
@@ -42,19 +43,75 @@ int main(void) {
         assert(!LGUnpackGeometryState(0ULL).valid);
     }
 
-    // 2. Prefs defaults, 3 module toggles, 17 slider mappings & sanitization
+    // 2. Prefs v2 defaults, 3 module toggles, 42 independent sliders (27 Notif + 8 Folder + 7 Dock)
     {
         LGGlassPrefs p = LGDefaultPrefs();
+        assert(p.version == LG_PREFS_VERSION);
         assert(p.enableNotification == 1 && p.enableFolder == 1 && p.enableDock == 1);
+        // Notification defaults == 0.1.3 parity
         assert(fabsf(LGPrefsBlurSigmaPt(&p) - 1.31f) < 1e-4f);
         assert(fabsf(LGPrefsEdgeWidthPt(&p) - 10.0f) < 1e-4f);
         assert(fabsf(LGPrefsEdgeGlowGain(&p) - 1.3f) < 1e-4f);
         assert(fabsf(LGPrefsEdgeGlowMix(&p) - 0.8f) < 1e-4f);
         assert(fabsf(LGPrefsShadowOpacity(&p) - 0.0156f) < 1e-5f);
+        assert(fabsf(LGPrefsShadowRadiusPt(&p) - 2.8f) < 1e-4f);
+        assert(fabsf(LGPrefsShadowOffsetYPt(&p) - 8.03f) < 1e-4f);
+        assert(fabsf(LGPrefsGlassThicknessScale(&p) - 1.0f) < 1e-5f);
+        assert(fabsf(LGPrefsChromaticBandPt(&p) - 9.0f) < 1e-4f);
+        assert(fabsf(LGPrefsGlassVisibilityBlend(&p) - 1.0f) < 1e-5f);
+        assert(fabsf(LGPrefsRearStackOpacityScale(&p) - 1.0f) < 1e-5f);
+        // Folder defaults == 0.1.3 parity
+        assert(fabsf(LGPrefsFolderThicknessScale(&p) - 1.0f) < 1e-5f);
+        assert(fabsf(LGPrefsFolderBlurSigmaPt(&p) - 1.31f) < 1e-4f);
+        assert(fabsf(LGPrefsFolderRefractionScale(&p) - 1.0f) < 1e-5f);
+        assert(fabsf(LGPrefsFolderGlowGain(&p) - 1.3f) < 1e-4f);
+        assert(fabsf(LGPrefsFolderGlowMix(&p) - 0.8f) < 1e-4f);
+        assert(fabsf(LGPrefsFolderShadowOpacity(&p) - 0.0156f) < 1e-5f);
+        // Dock defaults == 0.1.3 parity
+        assert(fabsf(LGPrefsDockThicknessScale(&p) - 1.0f) < 1e-5f);
+        assert(fabsf(LGPrefsDockRefractionScale(&p) - 0.75f) < 1e-5f);
+        assert(fabsf(LGPrefsDockGlowGain(&p) - 1.0f) < 1e-5f);
+        assert(fabsf(LGPrefsDockGlowMix(&p) - 0.48f) < 1e-4f);
+        assert(fabsf(LGPrefsDockInnerShadow(&p) - 0.06f * 1.8f * 0.8f) < 1e-5f);
+        assert(fabsf(LGPrefsDockShadowScale(&p) - 1.0f) < 1e-5f);
+
+        // Sanitize clamp across all 42 sliders
         p.blurStrength = 250;
+        p.folderBlurStrength = 200;
+        p.dockShadowOpacity = 180;
         p.enableFolder = 7;
         LGSanitizePrefs(&p);
-        assert(p.blurStrength == 100 && p.enableFolder == 1);
+        assert(p.blurStrength == 100 && p.folderBlurStrength == 100 && p.dockShadowOpacity == 100);
+        assert(p.enableFolder == 1);
+
+        // Profile independence in LGRenderUniformKey & per-scope resets
+        LGGlassPrefs a = LGDefaultPrefs();
+        LGGlassPrefs b = LGDefaultPrefs();
+        b.folderBlurStrength = 90;
+        b.dockEdgeGlow = 10;
+        LGRenderUniformKey kNotifA{LGProfileNotification, 400, 100, 23.5f, 3.0f, 1.5f, false, false, a};
+        LGRenderUniformKey kNotifB{LGProfileNotification, 400, 100, 23.5f, 3.0f, 1.5f, false, false, b};
+        assert(kNotifA == kNotifB);
+        LGRenderUniformKey kFolderA{LGProfileFolder, 192, 192, 14.375f, 3.0f, 1.5f, false, false, a};
+        LGRenderUniformKey kFolderB{LGProfileFolder, 192, 192, 14.375f, 3.0f, 1.5f, false, false, b};
+        assert(!(kFolderA == kFolderB));
+        b.folderBlurStrength = 50;
+        LGRenderUniformKey kFolderB2{LGProfileFolder, 192, 192, 14.375f, 3.0f, 1.5f, false, false, b};
+        assert(kFolderA == kFolderB2);
+        LGRenderUniformKey kDockA{LGProfileDock, 1062, 280, 41.0f, 3.0f, 0.0f, false, false, a};
+        LGRenderUniformKey kDockB{LGProfileDock, 1062, 280, 41.0f, 3.0f, 0.0f, false, false, b};
+        assert(!(kDockA == kDockB));
+
+        LGGlassPrefs c = LGDefaultPrefs();
+        c.colorTemp = 80;
+        c.folderThickness = 75;
+        c.dockThickness = 25;
+        LGResetFolderPrefs(&c);
+        assert(c.folderThickness == 50 && c.colorTemp == 80 && c.dockThickness == 25);
+        LGResetDockPrefs(&c);
+        assert(c.dockThickness == 50 && c.colorTemp == 80);
+        LGResetNotificationPrefs(&c);
+        assert(c.colorTemp == 50);
     }
 
     // 3. Slots allocator
@@ -184,6 +241,21 @@ int main(void) {
         assert(LGTheseusResolveSurfaceRectsWithOrigin(510, 120, &podTop, 510, 120, &podTop,
                LGProfileFolder, true, 60, 0, &podGeom, &m) == LGTheseusSurfaceLocal);
         assert(m.isClipped && fabsf(m.fullHeightPx - 510.0f) < 1.0f && fabsf(m.clipOffsetY - 390.0f) < 1.0f);
+
+        // (d2) 0.5x low-power App Library pod (170x170 @3x -> 255x255 unclipped, 194x255 right clip, 120x155 corner clip)
+        LGSurfaceRect podHalfUnclipped = {0, 0, 255, 255};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(256, 256, &podHalfUnclipped, 256, 256, &podHalfUnclipped,
+               LGProfileFolder, true, 60, 400, &podGeom, &m) == LGTheseusSurfaceLocal);
+        assert(!m.isClipped && fabsf(m.pixelsPerPoint - 1.5f) < 0.05f && fabsf(m.fullWidthPx - 255.0f) < 1.0f);
+        LGSurfaceRect podHalfRight = {0, 0, 194, 255};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(256, 256, &podHalfRight, 256, 256, &podHalfRight,
+               LGProfileFolder, true, 903, 600, &podGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.pixelsPerPoint - 1.5f) < 0.05f && fabsf(m.fullWidthPx - 255.0f) < 1.0f);
+        LGSurfaceRect podHalfCorner = {0, 0, 120, 155};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(128, 160, &podHalfCorner, 128, 160, &podHalfCorner,
+               LGProfileFolder, true, 1050, 2486, &podGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.pixelsPerPoint - 1.5f) < 0.05f &&
+               fabsf(m.fullWidthPx - 255.0f) < 1.0f && fabsf(m.fullHeightPx - 255.0f) < 1.0f);
 
         // (e) Small folder (64x64 @3x -> 192x192) clipped at LEFT edge (18x192, dstWorldX=0) -> clipOffsetX = 174
         LGSurfaceRect sfLeft = {0, 0, 18, 192};

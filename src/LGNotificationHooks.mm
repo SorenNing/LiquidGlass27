@@ -35,6 +35,7 @@
 @interface LNStackListState : NSObject
 @property(nonatomic, strong) NSHashTable<LGNotificationPlatterView *> *cards;
 @property(nonatomic) BOOL refreshPending;
+@property(nonatomic) BOOL hasAnyStackedCard;
 @property(nonatomic) CGPoint lastViewportOffset;
 @property(nonatomic) CGSize lastViewportSize;
 @property(nonatomic) BOOL hasViewportSample;
@@ -47,6 +48,8 @@ static const void *LNInstallingKey = &LNInstallingKey;
 static const void *LNMaterialCacheKey = &LNMaterialCacheKey;
 static const void *LNMaterialScanTimeKey = &LNMaterialScanTimeKey;
 static const void *LNMaterialValidatedKey = &LNMaterialValidatedKey;
+static const void *LNMaterialBackdropPausedFlagKey = &LNMaterialBackdropPausedFlagKey;
+static const void *LNContrastAppliedGenKey = &LNContrastAppliedGenKey;
 static const void *LNPlatterScanPendingKey = &LNPlatterScanPendingKey;
 static const void *LNPlatterScanScheduleTimeKey = &LNPlatterScanScheduleTimeKey;
 static const void *LNHostingScanTimeKey = &LNHostingScanTimeKey;
@@ -58,6 +61,7 @@ static const void *LNStackRegistrationKey = &LNStackRegistrationKey;
 static const void *LNStackOrigAlphaKey = &LNStackOrigAlphaKey;
 static const CFTimeInterval LNMaterialRescanInterval = 1.50;
 static const CFTimeInterval LNPlatterScanScheduleInterval = 1.00;
+static NSUInteger LNContrastGeneration = 1;
 
 static IMP LNOrigPlatterLayout = NULL;
 static IMP LNOrigPlatterDidMove = NULL;
@@ -289,6 +293,7 @@ static void LNRestoreContrastForMaterial(UIView *material) {
 }
 
 static void LNOnWallpaperLegibilityChanged(void) {
+    ++LNContrastGeneration;
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
     for (UIView *host in LNContrastHosts.allObjects) {
         LGApplyWallpaperContrastToView(host, YES);
@@ -591,6 +596,7 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
 
     // Strict geometric + z-order coverage adjudication: a front card with no visible
     // sibling drawn above and covering it is mathematically guaranteed depth == 0.
+    BOOL anyStacked = NO;
     for (NSUInteger rear = 0; rear < count; ++rear) {
         NSUInteger depth = 0;
         UIView *firstCoveringCell = nil;
@@ -613,9 +619,11 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
         }
         LNApplyDepthToEntry(visibleEntries[rear], visibleOverlays[rear], depth);
         if (depth > 0) {
+            anyStacked = YES;
             [visibleOverlays[rear] lg_setRearStackCutoutRect:cutoutLocal cornerRadius:cutoutRadius];
         }
     }
+    state.hasAnyStackedCard = anyStacked;
 }
 
 static void LNScheduleStackRefresh(UIView *list) {
@@ -701,7 +709,7 @@ static void LNStackListLayout(id self, SEL cmd) {
     if (state && state.cards.count) {
         if (LNReadBoolGetter(list, "isGrouped", NO)) {
             LNScheduleStackRefresh(list);
-        } else {
+        } else if (state.hasAnyStackedCard) {
             for (LGNotificationPlatterView *overlay in state.cards.allObjects) {
                 LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
                 if (overlay.notificationStackDepth != 0 || entry.contentDimmed) {
@@ -709,6 +717,7 @@ static void LNStackListLayout(id self, SEL cmd) {
                     else overlay.notificationStackDepth = 0;
                 }
             }
+            state.hasAnyStackedCard = NO;
         }
     }
 }
@@ -720,10 +729,13 @@ static void LNStackListSetGroupedHook(id self, SEL cmd, BOOL grouped) {
     LNStackListState *state = objc_getAssociatedObject(list, LNStackListStateKey);
     if (!state || !state.cards.count) return;
     if (!grouped) {
-        for (LGNotificationPlatterView *overlay in state.cards.allObjects) {
-            LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
-            if (entry) LNApplyDepthToEntry(entry, overlay, 0);
-            else overlay.notificationStackDepth = 0;
+        if (state.hasAnyStackedCard) {
+            for (LGNotificationPlatterView *overlay in state.cards.allObjects) {
+                LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
+                if (entry) LNApplyDepthToEntry(entry, overlay, 0);
+                else overlay.notificationStackDepth = 0;
+            }
+            state.hasAnyStackedCard = NO;
         }
     } else {
         LNScheduleStackRefresh(list);
@@ -797,6 +809,8 @@ static void LNRestoreMaterial(UIView *material) {
     objc_setAssociatedObject(material, LNOriginalHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(material, LNInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(material, LNMaterialValidatedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(material, LNMaterialBackdropPausedFlagKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(material, LNContrastAppliedGenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void LNUpdateMaterial(UIView *material) {
@@ -838,8 +852,15 @@ static void LNUpdateMaterial(UIView *material) {
                 if (radius <= 0) radius = MIN(frame.size.width, frame.size.height) * 0.24;
                 if (!CGRectEqualToRect(overlay.frame, frame)) overlay.frame = frame;
                 if (fabs(overlay.glassCornerRadius - radius) > 0.01) overlay.glassCornerRadius = radius;
-                LNSetMaterialBackdropPaused(material, YES);
-                LNApplyContrastForMaterial(material, host);
+                if (![objc_getAssociatedObject(material, LNMaterialBackdropPausedFlagKey) boolValue]) {
+                    LNSetMaterialBackdropPaused(material, YES);
+                    objc_setAssociatedObject(material, LNMaterialBackdropPausedFlagKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                NSNumber *appliedGen = objc_getAssociatedObject(material, LNContrastAppliedGenKey);
+                if (!appliedGen || appliedGen.unsignedIntegerValue != LNContrastGeneration) {
+                    LNApplyContrastForMaterial(material, host);
+                    objc_setAssociatedObject(material, LNContrastAppliedGenKey, @(LNContrastGeneration), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
                 [overlay lg_refreshGeometry];
                 LNTrackStackOverlay(material, host, overlay);
                 return;
@@ -904,7 +925,9 @@ static void LNUpdateMaterial(UIView *material) {
     if (fabs(overlay.glassCornerRadius - radius) > 0.01) overlay.glassCornerRadius = radius;
     if (!material.hidden) material.hidden = YES;
     LNSetMaterialBackdropPaused(material, YES);
+    objc_setAssociatedObject(material, LNMaterialBackdropPausedFlagKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LNApplyContrastForMaterial(material, platterHost);
+    objc_setAssociatedObject(material, LNContrastAppliedGenKey, @(LNContrastGeneration), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [overlay lg_refreshGeometry];
     LNTrackStackOverlay(material, platterHost, overlay);
     objc_setAssociatedObject(material, LNInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

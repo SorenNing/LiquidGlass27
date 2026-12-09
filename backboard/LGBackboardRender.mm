@@ -378,7 +378,7 @@ static void LGRenderDiagnostic(LGRenderFailure reason, uint32_t slot, LGRenderSn
             @"commandHasDevice": @(snapshot.commandHasDevice),
             @"commandStatus": @(snapshot.commandStatus)
         }];
-        NSDictionary *report = @{@"version": @"0.1.3", @"engine": @"LiquidGlass27-Unified",
+        NSDictionary *report = @{@"version": @"0.1.4", @"engine": @"LiquidGlass27-Unified",
                                  @"policy": @"skip-frame-retain-replacement", @"events": events};
         NSData *data = [NSJSONSerialization dataWithJSONObject:report options:0 error:nil];
         [data writeToFile:@LG_RENDER_DIAGNOSTIC_PATH options:NSDataWritingAtomic error:nil];
@@ -475,8 +475,9 @@ static void ExecuteRender(const RenderCall &a) {
             cmdStatus != MTLCommandBufferStatusEnqueued) { fail(LGCommandStateUnavailable); return; }
 
         bool isDark = LGDockRenderDark(geometry.valid, geometry.isDark, route.isDark);
-        rendered = LGTheseusRenderDockToDestination(device, nil, command, source, destination,
-                                                    &geometry, isDark);
+        LGGlassPrefs activePrefs = ReadCurrentPrefs();
+        rendered = LGTheseusRenderDockToDestinationWithPrefs(device, nil, command, source, destination,
+                                                             &geometry, isDark, &activePrefs);
     } else {
         const ptrdiff_t minTexOff = layout.sourceTextureOffset < layout.destinationTextureOffset
             ? layout.sourceTextureOffset : layout.destinationTextureOffset;
@@ -502,9 +503,7 @@ static void ExecuteRender(const RenderCall &a) {
         if (cmdStatus != MTLCommandBufferStatusNotEnqueued &&
             cmdStatus != MTLCommandBufferStatusEnqueued) { fail(LGCommandStateUnavailable); return; }
 
-        LGGlassPrefs activePrefs = (route.profile == LGProfileNotification)
-            ? ReadCurrentPrefs()
-            : LGDefaultPrefs();
+        LGGlassPrefs activePrefs = ReadCurrentPrefs();
         rendered = LGTheseusRenderMappedForProfile(route.profile, device, nil, command,
                                                    source, destination, srcW, srcH,
                                                    &surfaceMapping, &geometry,

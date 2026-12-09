@@ -156,22 +156,6 @@ static inline float2 lgMapSubrectUV(float2 uv, float4 uvRect, float4 uvClamp) {
     return clamp(uvRect.xy + uv * uvRect.zw, uvClamp.xy, uvClamp.zw);
 }
 
-static float3 lgHalfResBackdropClamped(texture2d<half, access::sample> t, float2 uv, float4 uvRect, float4 uvClamp) {
-    constexpr sampler point(filter::nearest, address::clamp_to_edge);
-    float2 texel = 1.0 / float2(t.get_width(), t.get_height());
-    const float w[5] = { 1.0, 4.0, 6.0, 4.0, 1.0 };
-    bool hasClamp = uvRect.z > 0.0f;
-    float3 sum = float3(0.0);
-    for (int j = -2; j <= 2; j++) {
-        for (int i = -2; i <= 2; i++) {
-            float2 s = uv + float2(i, j) * texel;
-            if (hasClamp) s = clamp(s, uvClamp.xy, uvClamp.zw);
-            sum += w[i + 2] * w[j + 2] * srgbToLinear(float3(t.sample(point, s).rgb));
-        }
-    }
-    return linearToSrgb(sum / 256.0);
-}
-
 static inline float3 lgNotifFrostSample(float2 uv, float2 fillUV, float depth, float pointPx,
                                         texture2d<half, access::sample> sourceTexture,
                                         texture2d<half, access::sample> wideBlur,
@@ -197,47 +181,8 @@ static inline float3 lgNotifFrostSample(float2 uv, float2 fillUV, float depth, f
             float3 blurSample = float3(wideBlur.sample(textureSampler, lgMapSubrectUV(uv, params.lens26Red0, params.lens26Green0)).rgb);
             tap = mix(srcSample, blurSample, coarseShare);
         }
-    } else if (params.chainSplit.w > 1.5) {
-        tap = float3(wideBlur.sample(textureSampler, lgMapSubrectUV(uv, params.lens26Red0, params.lens26Green0)).rgb);
     } else {
         tap = float3(sourceTexture.sample(textureSampler, lgMapSubrectUV(uv, params.flexBigRed, params.flexBigGreen)).rgb);
-    }
-    if (filled && (params.glassBlur.x > 0.0 || params.glassBlur.y > 0.0)) {
-        float3 fill = float3(wideFill.sample(textureSampler, fillUV).rgb);
-        float3 lit = (params.glassBlur.z > 0.5) ? min(tap, fill) : max(tap, fill);
-        tap = mix(mix(tap, lit, params.glassBlur.x), fill, params.glassBlur.y);
-    }
-    return tap;
-}
-
-static inline float3 lgFolderFrostSample(float2 uv, float2 fillUV, float depth, float pointPx,
-                                         texture2d<half, access::sample> blurredTexture,
-                                         texture2d<half, access::sample> wideBlur,
-                                         texture2d<half, access::sample> wideFill,
-                                         sampler textureSampler, constant GlassParams& params,
-                                         bool filled = true) {
-    float2 buv = lgMapSubrectUV(uv, params.lens26Red0, params.lens26Green0);
-    float3 tap;
-    if (params.glassBlur.w > 0.5) {
-        float radiusShare = (depth < 0.0)
-            ? GLASS_BLUR_OUTSIDE_SHARE
-            : (depth < pointPx)
-            ? mix(params.glassBlurOpacity.z, params.glassBlurOpacity.y, depth / pointPx)
-            : mix(params.glassBlurOpacity.y, params.glassBlurOpacity.x,
-                  clamp((depth - pointPx) / max(params.glassBlurOpacity.w - pointPx, 1.0), 0.0, 1.0));
-        float blurPx = length(float2(params.glassBlurSigma.x * radiusShare, params.glassBlurSigma.y));
-        float coarseShare = clamp((blurPx - params.glassBlurSigma.z) / max(params.glassBlurSigma.w - params.glassBlurSigma.z, 1e-3), 0.0, 1.0);
-        if (coarseShare >= 0.999f) {
-            tap = float3(wideBlur.sample(textureSampler, buv).rgb);
-        } else if (coarseShare <= 0.001f) {
-            tap = float3(blurredTexture.sample(textureSampler, buv).rgb);
-        } else {
-            float3 detSample = float3(blurredTexture.sample(textureSampler, buv).rgb);
-            float3 crsSample = float3(wideBlur.sample(textureSampler, buv).rgb);
-            tap = mix(detSample, crsSample, coarseShare);
-        }
-    } else {
-        tap = float3(blurredTexture.sample(textureSampler, buv).rgb);
     }
     if (filled && (params.glassBlur.x > 0.0 || params.glassBlur.y > 0.0)) {
         float3 fill = float3(wideFill.sample(textureSampler, fillUV).rgb);
@@ -364,7 +309,8 @@ RIM_COMP_AFTER = '''static half4 glassRimComposite(float3 body, half4 tintColor,
     float px = max(params.glassScale.x, 0.5);
     float2 frameHalf = max(halfSize - float2(params.chainWarp.z), float2(1.0));
     float rimS = -frameD;
-    float rimGlowHeight = GLASS_GLOW_HEIGHT_PT * px;
+    float glowWidthScale = (params.lens26Blue0.x > 0.01f) ? params.lens26Blue0.x : 1.0f;
+    float rimGlowHeight = GLASS_GLOW_HEIGHT_PT * px * glowWidthScale;
     bool fastInterior = LG_PROFILE_DOCK && (rimS >= rimGlowHeight + 1.5f);
     float fw = fastInterior ? 1.0f : max(abs(nrm.x) + abs(nrm.y), 1e-4);
     float coverage = fastInterior ? 1.0f : clamp(0.5 - frameD / fw, 0.0, 1.0);
@@ -434,12 +380,15 @@ RIM_COMP_AFTER = '''static half4 glassRimComposite(float3 body, half4 tintColor,
     }
 
     float s = -frameD;
-    float glowHeight = GLASS_GLOW_HEIGHT_PT * px;
-    float glowGain = LG_PROFILE_NOTIF ? params.flexBigBlue.y : (LG_PROFILE_FOLDER ? 1.3f : 1.0f);
-    float glowMix  = LG_PROFILE_NOTIF ? clamp(params.flexBigBlue.z, 0.0f, 1.0f) : (LG_PROFILE_FOLDER ? 0.8f : 0.48f);
+    float glowHeight = rimGlowHeight;
+    float glowGain = params.flexBigBlue.y;
+    float glowMix  = clamp(params.flexBigBlue.z, 0.0f, 1.0f);
     if (!fastInterior && s > -fw && s < glowHeight + fw && glowGain > 0.0001f && glowMix > 0.0001f) {
-        float up = -n.y;
-        float lineHeight = GLASS_LINE_HEIGHT_PT * px;
+        float2 lightDir = (params.lens26Blue0.y != 0.0f || params.lens26Blue0.z != 0.0f)
+            ? float2(params.lens26Blue0.y, -params.lens26Blue0.z)
+            : float2(0.0f, -1.0f);
+        float up = dot(n, lightDir);
+        float lineHeight = GLASS_LINE_HEIGHT_PT * px * glowWidthScale;
         float diagonal = dot(n, float2(-M_SQRT1_2_F, -M_SQRT1_2_F));
         float light = generation26
             ? glassLight(s, fw, lineHeight, 0.0, 0.0, GLASS_LINE_CURVATURE_26, diagonal)
@@ -453,6 +402,9 @@ RIM_COMP_AFTER = '''static half4 glassRimComposite(float3 body, half4 tintColor,
             float3 glowed = clamp(color + (light * glowGain) * (glassVibrancy(color, params.glassHighlight) - color), 0.0f, 1.0f);
             color = mix(baseClamped, glowed, glowMix);
         }
+    }
+    if (LG_PROFILE_NOTIF && params.lens26Blue0.w < 0.999f) {
+        color = mix(back, color, clamp(params.lens26Blue0.w, 0.0f, 1.0f));
     }
     return half4(half3(clamp(color, 0.0, 1.0)), 1.0h);
 }'''
@@ -485,7 +437,8 @@ FRAG_ENTRY_AFTER = '''    constexpr sampler textureSampler(
         }
         float px = max(params.glassScale.x, 0.5);
         float rimD = dist + params.chainWarp.z;
-        float glowHeight = GLASS_GLOW_HEIGHT_PT * px;
+        float glowWidthScale = (params.lens26Blue0.x > 0.01f) ? params.lens26Blue0.x : 1.0f;
+        float glowHeight = GLASS_GLOW_HEIGHT_PT * px * glowWidthScale;
         bool needRimData = (-rimD) < (glowHeight + 1.5f);
         float2 nrm = float2(0.0, 1.0);
         if (needRimData) {
@@ -516,6 +469,149 @@ FRAG_ENTRY_AFTER = '''    constexpr sampler textureSampler(
             : float3(0.0);
         return glassRimComposite(body, half4(0.0h), params, rimD, nrm, pixelPos, center, halfSize,
                                  back, back, mergeShapes, 0, 1.0, needNormal, ng);
+    }
+
+    if (LG_PROFILE_NOTIF || LG_PROFILE_FOLDER) {
+        // Low-power specialized Notification & Folder pipeline:
+        // - Opaque exterior fast exit (zero SDF/shadow/merge work outside)
+        // - Fast interior short-circuit (~70-85% of pixels skip gradient/normal/dispersion/rim)
+        // - Unified 2-pass blur sampling (sourceTexture vs wideBlur), zero detailTex & zero 5x5 loop
+        float2 lgClipSize = (params.lens26Blue1.z > 0.5) ? params.lens26Blue1.zw : params.viewSize;
+        float2 lgClipOff  = (params.lens26Blue1.z > 0.5) ? params.lens26Blue1.xy : float2(0.0);
+        float2 pixelPos   = lgClipOff + in.texCoord * lgClipSize;
+        float2 center     = params.viewSize * 0.5;
+        float2 halfSize   = center;
+        bool isCapsule    = (params.tintParams.z > 0.5) && (params.cornerRadius < 0.0);
+        float dist = isCapsule
+            ? glassSupercircleDistance(pixelPos, center, halfSize, min(halfSize.x, halfSize.y))
+            : shapeDistance(pixelPos, center, halfSize, params.cornerRadius);
+        if (dist >= 0.0) {
+            float2 backUV = lgMapSubrectUV(in.texCoord, params.flexBigRed, params.flexBigGreen);
+            return half4(sourceTexture.sample(textureSampler, backUV).rgb, 1.0h);
+        }
+
+        float px = max(params.glassScale.x, 0.5);
+        float rimD = dist + params.chainWarp.z;
+        float glowWidthScale = (params.lens26Blue0.x > 0.01f) ? params.lens26Blue0.x : 1.0f;
+        float glowHeight = GLASS_GLOW_HEIGHT_PT * px * glowWidthScale;
+        bool needRimData = (-rimD) < (glowHeight + 1.5f);
+        bool needNotifSoftShade = LG_PROFILE_NOTIF && (params.flexBigBlue.w > 0.0001f) &&
+                                  (max(-rimD, 0.0f) * clamp(3.0f / px, 0.75f, 4.0f) < 140.0f);
+
+        float2 warpHalf = max(halfSize - float2(max(params.chainWarp.z, 0.0)), float2(1.0));
+        float frameDist = isCapsule
+            ? glassSupercircleDistance(pixelPos, center, warpHalf, min(warpHalf.x, warpHalf.y))
+            : shapeDistance(pixelPos, center, warpHalf, params.cornerRadius);
+        float dq = max(-frameDist, 0.0);
+        float innerH = max(params.chainInner.y, 1.0);
+        float innerOff = (frameDist < 0.0 && dq < innerH) ? params.chainInner.x * chainFalloff(dq / innerH) : 0.0;
+        bool outerActive = LG_PROFILE_NOTIF && (params.glassOuter.z > 0.0001) &&
+                           (frameDist < 0.0) && (dq < params.glassOuter.w);
+        float splitPx = (LG_PROFILE_NOTIF && params.chainSplit.x > 0.0)
+            ? params.chainSplit.x * clamp((max(params.chainSplit.y, 1.0) - max(-dist, 0.0)) / max(params.chainSplit.z, 1.0), 0.0, 1.0)
+            : 0.0;
+
+        // FAST INTERIOR SHORT-CIRCUIT: zero gradient, zero normal, zero dispersion, zero rim
+        if (!needRimData && innerOff == 0.0 && !outerActive && splitPx <= 0.05 && !needNotifSoftShade) {
+            float3 tap = lgNotifFrostSample(in.texCoord, in.texCoord, dq, px,
+                                            sourceTexture, wideBlur, wideFill, textureSampler, params, true);
+            float3 color = glassFace(tap, params);
+            if (LG_PROFILE_NOTIF && params.lens26Blue0.w < 0.999f) {
+                float2 backUV = lgMapSubrectUV(in.texCoord, params.flexBigRed, params.flexBigGreen);
+                float3 back = float3(sourceTexture.sample(textureSampler, backUV).rgb);
+                color = mix(back, color, clamp(params.lens26Blue0.w, 0.0f, 1.0f));
+            }
+            return half4(half3(clamp(color, 0.0, 1.0)), 1.0h);
+        }
+
+        float2 toUV = params.stretchScale / max(lgClipSize, float2(1.0));
+        float2 nrm = float2(0.0, 1.0);
+        if (needRimData || splitPx > 0.05) {
+            float2 grad = shapeGradient(pixelPos, center, halfSize, params.cornerRadius);
+            nrm = (dot(grad, grad) > 1e-6) ? normalize(grad) : float2(0.0, 1.0);
+        }
+        bool needNg = (innerOff != 0.0) || outerActive || needRimData || needNotifSoftShade;
+        float2 ng = needNg
+            ? nativeGlassNormal(pixelPos, center, warpHalf, glassRadius(params, warpHalf), params.glassRim.z)
+            : float2(0.0, 1.0);
+
+        float3 refracted;
+        if (LG_PROFILE_NOTIF && splitPx > 0.05) {
+            float2 tangent = float2(-nrm.y, nrm.x);
+            float spread = 1.0 / LENS_SPECTRUM_CENTROID;
+            float3 sum = float3(0.0);
+            float3 weight = float3(0.0);
+            float outerH = max(params.glassOuter.y, 1.0);
+            float outerSpan = max(params.glassOuter.w - params.glassScale.y, 1e-3);
+            for (int k = 0; k < 3; k++) {
+                float t = float(k - 1);
+                float3 w = exp(-pow((float3(t) - float3(-LENS_SPECTRUM_CENTROID, 0.0, LENS_SPECTRUM_CENTROID)) / CHAIN_SPECTRUM_WIDTHS, float3(2.0)));
+                float2 q = pixelPos + (tangent * t - nrm * (CHAIN_SPLIT_INWARD * abs(t))) * (splitPx * spread);
+                float qd = (k == 1)
+                    ? frameDist
+                    : (isCapsule
+                        ? glassSupercircleDistance(q, center, warpHalf, min(warpHalf.x, warpHalf.y))
+                        : shapeDistance(q, center, warpHalf, params.cornerRadius));
+                float qdq = max(-qd, 0.0);
+                float qInner = (qd < 0.0 && qdq < innerH) ? params.chainInner.x * chainFalloff(qdq / innerH) : 0.0;
+                bool qOuterActive = (params.glassOuter.z > 0.0001) && (qd < 0.0) && (qdq < params.glassOuter.w);
+                float2 z = q - ng * qInner;
+                float2 zuv = in.texCoord + (z - pixelPos) * toUV;
+                float3 tap = lgNotifFrostSample(zuv, in.texCoord, max(qdq + qInner, 0.0), px,
+                                                sourceTexture, wideBlur, wideFill, textureSampler, params, true);
+                if (qOuterActive) {
+                    float outerShare = params.glassOuter.z * clamp((params.glassOuter.w - qdq) / outerSpan, 0.0, 1.0);
+                    if (outerShare > 0.0) {
+                        float outerOff = params.glassOuter.x * chainFalloff(qdq / outerH);
+                        float2 zouv = in.texCoord + (q + ng * outerOff - pixelPos) * toUV;
+                        float3 outer = lgNotifFrostSample(zouv, in.texCoord, qdq - outerOff, px,
+                                                          sourceTexture, wideBlur, wideFill, textureSampler, params, false);
+                        tap = mix(tap, outer, outerShare);
+                    }
+                }
+                sum += tap * w;
+                weight += w;
+            }
+            refracted = sum / weight;
+        } else {
+            float2 zuv = (innerOff != 0.0) ? (in.texCoord - ng * innerOff * toUV) : in.texCoord;
+            float3 tap = lgNotifFrostSample(zuv, in.texCoord, max(dq + innerOff, 0.0), px,
+                                            sourceTexture, wideBlur, wideFill, textureSampler, params, true);
+            if (outerActive) {
+                float outerShare = params.glassOuter.z * clamp((params.glassOuter.w - dq) / max(params.glassOuter.w - params.glassScale.y, 1e-3), 0.0, 1.0);
+                if (outerShare > 0.0) {
+                    float outerOff = params.glassOuter.x * chainFalloff(dq / max(params.glassOuter.y, 1.0));
+                    float2 zouv = in.texCoord + (ng * outerOff) * toUV;
+                    float3 outer = lgNotifFrostSample(zouv, in.texCoord, dq - outerOff, px,
+                                                      sourceTexture, wideBlur, wideFill, textureSampler, params, false);
+                    tap = mix(tap, outer, outerShare);
+                }
+            }
+            refracted = tap;
+        }
+
+        float3 body = glassFace(refracted, params);
+        if (!needRimData) {
+            float3 color = body;
+            if (LG_PROFILE_NOTIF && needNotifSoftShade) {
+                float shadeAlpha = lgNotifPlatterShadeAlpha(rimD, ng.x, ng.y, params.glassHighlight.w < 0.5,
+                                                            params.flexBigBlue.x, params.flexBigBlue.w, px);
+                color *= 1.0 - shadeAlpha;
+            }
+            if (LG_PROFILE_NOTIF && params.lens26Blue0.w < 0.999f) {
+                float2 backUV = lgMapSubrectUV(in.texCoord, params.flexBigRed, params.flexBigGreen);
+                float3 back = float3(sourceTexture.sample(textureSampler, backUV).rgb);
+                color = mix(back, color, clamp(params.lens26Blue0.w, 0.0f, 1.0f));
+            }
+            return half4(half3(clamp(color, 0.0, 1.0)), 1.0h);
+        }
+
+        float2 backUV = lgMapSubrectUV(in.texCoord, params.flexBigRed, params.flexBigGreen);
+        float3 back = (rimD > -2.0 || (LG_PROFILE_NOTIF && params.lens26Blue0.w < 0.999f))
+            ? float3(sourceTexture.sample(textureSampler, backUV).rgb)
+            : float3(0.0);
+        return glassRimComposite(body, half4(0.0h), params, rimD, nrm, pixelPos, center, halfSize,
+                                 back, back, mergeShapes, 0, 1.0, true, ng);
     }
 
     float2 lgClipSize = (params.lens26Blue1.z > 0.5) ? params.lens26Blue1.zw : params.viewSize;
@@ -577,11 +673,7 @@ FROST_LOOP_AFTER = '''                    float2 zuv = in.texCoord + (z - scaled
                     float3 tap;
                     if (nativeGlass) {
                         float zDepth = max(dq + innerOff, 0.0);
-                        if (LG_PROFILE_NOTIF) {
-                            tap = lgNotifFrostSample(zuv, in.texCoord, zDepth, pointPx, sourceTexture, wideBlur, wideFill, textureSampler, params);
-                        } else {
-                            tap = lgFolderFrostSample(zuv, in.texCoord, zDepth, pointPx, blurredTexture, wideBlur, wideFill, textureSampler, params);
-                        }
+                        tap = lgNotifFrostSample(zuv, in.texCoord, zDepth, pointPx, sourceTexture, wideBlur, wideFill, textureSampler, params);
                         float outerShare = (params.glassOuter.z > 0.0001 && dq < params.glassOuter.w)
                             ? params.glassOuter.z * clamp((params.glassOuter.w - dq) / max(params.glassOuter.w - params.glassScale.y, 1e-3), 0.0, 1.0)
                             : 0.0;
@@ -589,9 +681,7 @@ FROST_LOOP_AFTER = '''                    float2 zuv = in.texCoord + (z - scaled
                             float outerOff = params.glassOuter.x * chainFalloff(dq / max(params.glassOuter.y, 1.0));
                             float2 zo = q + ng * outerOff;
                             float2 zouv = in.texCoord + (zo - scaledPixelPos) * toUV;
-                            float3 outer = LG_PROFILE_NOTIF
-                                ? lgNotifFrostSample(zouv, in.texCoord, dq - outerOff, pointPx, sourceTexture, wideBlur, wideFill, textureSampler, params, false)
-                                : lgFolderFrostSample(zouv, in.texCoord, dq - outerOff, pointPx, blurredTexture, wideBlur, wideFill, textureSampler, params, false);
+                            float3 outer = lgNotifFrostSample(zouv, in.texCoord, dq - outerOff, pointPx, sourceTexture, wideBlur, wideFill, textureSampler, params, false);
                             tap = mix(tap, outer, outerShare);
                         }
                     } else {
@@ -611,10 +701,8 @@ HALF_BACK_BEFORE = '''                float3 back = float3(sourceTexture.sample(
                 float3 halfBack = (rimD > -1.0 && rimD < 3.0 * params.glassScale.x) ? glassHalfResBackdrop(sourceTexture, in.texCoord) : back;'''
 
 HALF_BACK_AFTER = '''                float2 backUV = lgMapSubrectUV(in.texCoord, params.flexBigRed, params.flexBigGreen);
-                float3 back = (rimD > -2.0) ? float3(sourceTexture.sample(textureSampler, backUV).rgb) : float3(0.0);
-                float3 halfBack = (LG_PROFILE_FOLDER && rimD > -1.0 && rimD < 3.0 * params.glassScale.x)
-                    ? lgHalfResBackdropClamped(sourceTexture, backUV, params.flexBigRed, params.flexBigGreen)
-                    : back;'''
+                float3 back = (rimD > -2.0 || (LG_PROFILE_NOTIF && params.lens26Blue0.w < 0.999f)) ? float3(sourceTexture.sample(textureSampler, backUV).rgb) : float3(0.0);
+                float3 halfBack = back;'''
 
 OPAQUE_FEATHER_BEFORE = '''        if (dist < 0.5 * feather) {
             if (feather > 0.0) {

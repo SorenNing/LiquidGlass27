@@ -3,9 +3,11 @@
 #ifndef LG_TESTING
 #include "LGEmbeddedShaderMetallib.inc"
 #endif
+#import <CoreFoundation/CoreFoundation.h>
 #import <dispatch/dispatch.h>
 #import <os/lock.h>
 #include <math.h>
+#include <pthread.h>
 #include <string.h>
 #include <vector>
 
@@ -24,10 +26,56 @@ static bool gEmbeddedAttempted = false;
 static id<MTLBuffer> gQuadBuffer = nil;
 static id<MTLBuffer> gZeroMergeBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
-static MTLRenderPassDescriptor *gReusableDockPassDesc = nil;
-static MTLRenderPassDescriptor *gReusableBlurPassDesc = nil;
-static MTLRenderPassDescriptor *gReusableFinalPassDesc = nil;
+static pthread_key_t gBlurPassKey;
+static pthread_key_t gFinalPassKey;
+static pthread_key_t gDockPassKey;
 static NSMutableDictionary<NSString *, id> *gPipelinesByFormat = nil;
+
+static void ReleaseCFPassDesc(void *ptr) {
+    if (ptr) CFRelease(ptr);
+}
+
+static void EnsurePassKeysInit(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pthread_key_create(&gBlurPassKey, ReleaseCFPassDesc);
+        pthread_key_create(&gFinalPassKey, ReleaseCFPassDesc);
+        pthread_key_create(&gDockPassKey, ReleaseCFPassDesc);
+    });
+}
+
+static MTLRenderPassDescriptor *ThreadLocalBlurPassDesc(void) {
+    EnsurePassKeysInit();
+    void *raw = pthread_getspecific(gBlurPassKey);
+    if (raw) return (__bridge MTLRenderPassDescriptor *)raw;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pthread_setspecific(gBlurPassKey, (__bridge_retained void *)pass);
+    return pass;
+}
+
+static MTLRenderPassDescriptor *ThreadLocalFinalPassDesc(void) {
+    EnsurePassKeysInit();
+    void *raw = pthread_getspecific(gFinalPassKey);
+    if (raw) return (__bridge MTLRenderPassDescriptor *)raw;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pthread_setspecific(gFinalPassKey, (__bridge_retained void *)pass);
+    return pass;
+}
+
+static MTLRenderPassDescriptor *ThreadLocalDockPassDesc(void) {
+    EnsurePassKeysInit();
+    void *raw = pthread_getspecific(gDockPassKey);
+    if (raw) return (__bridge MTLRenderPassDescriptor *)raw;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pthread_setspecific(gDockPassKey, (__bridge_retained void *)pass);
+    return pass;
+}
 
 struct PipelineSet {
     id<MTLRenderPipelineState> blurH;
@@ -122,9 +170,6 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     gQuadBuffer = nil;
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
-    gReusableDockPassDesc = nil;
-    gReusableBlurPassDesc = nil;
-    gReusableFinalPassDesc = nil;
     gPipelinesByFormat = [NSMutableDictionary dictionary];
     gUniformCache.clear();
     ClearDockUniformBuffersLocked();
@@ -275,7 +320,9 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
     out->blurV = BuildPipeline(device, vert, blurV, scratchFormat, NO);
     out->compositeNotif = BuildPipeline(device, vert, fragNotif, destFormat, NO);
     out->compositeFolder = BuildPipeline(device, vert, fragFolder, destFormat, NO);
-    out->compositeDock = BuildPipeline(device, vert, fragDock, destFormat, YES);
+    // Dock shader writes exact (0,0,0,0) outside rounded pill and (rgb,1) inside;
+    // disabling blending eliminates TBDR read-modify-write and makes DontCare load safe.
+    out->compositeDock = BuildPipeline(device, vert, fragDock, destFormat, NO);
     if (!out->blurH || !out->blurV || !out->compositeNotif ||
         !out->compositeFolder || !out->compositeDock) return false;
 
@@ -405,12 +452,14 @@ static RenderUniformSet BuildRenderUniformSet(const LGRenderUniformKey &k) {
                                        k.scale, k.isDark, k.continuousCapsule,
                                        out.coarseRadius > 0, &k.prefs, &out.glass);
     } else if (k.profile == LGProfileFolder) {
-        LGTheseusComputeBlurSpecForProfile(LGProfileFolder, k.blurScale, nullptr,
-                                           &out.detailRadius, &out.detailSigma,
+        LGTheseusComputeBlurSpecForProfile(LGProfileFolder, k.blurScale, &k.prefs,
+                                           nullptr, nullptr,
                                            &out.coarseRadius, &out.coarseSigma);
+        out.detailRadius = 0;
+        out.detailSigma = 0.0f;
         LGTheseusBuildParamsForProfile(LGProfileFolder, k.width, k.height, k.radius,
                                        k.scale, k.isDark, k.continuousCapsule,
-                                       true, nullptr, &out.glass);
+                                       out.coarseRadius > 0, &k.prefs, &out.glass);
     } else {
         out.detailRadius = 0;
         out.detailSigma = 0.0f;
@@ -418,7 +467,7 @@ static RenderUniformSet BuildRenderUniformSet(const LGRenderUniformKey &k) {
         out.coarseSigma = 0.0f;
         LGTheseusBuildParamsForProfile(LGProfileDock, k.width, k.height, k.radius,
                                        k.scale, k.isDark, k.continuousCapsule,
-                                       false, nullptr, &out.glass);
+                                       false, &k.prefs, &out.glass);
     }
     return out;
 }
@@ -466,24 +515,10 @@ static bool EncodeSubrectBlurPass(id<MTLCommandBuffer> commandBuffer,
                                   id<MTLBuffer> tapsBuffer,
                                   int32_t pairCount) {
     if (!srcTex || !dstTex || !outW || !outH) return false;
-    MTLRenderPassDescriptor *pass = nil;
-    {
-        ScopedUnfairLock guard(&gRenderLock);
-        pass = gReusableBlurPassDesc;
-        gReusableBlurPassDesc = nil;
-    }
-    if (!pass) {
-        pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    }
+    MTLRenderPassDescriptor *pass = ThreadLocalBlurPassDesc();
     pass.colorAttachments[0].texture = dstTex;
     id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:pass];
     pass.colorAttachments[0].texture = nil;
-    {
-        ScopedUnfairLock guard(&gRenderLock);
-        if (!gReusableBlurPassDesc) gReusableBlurPassDesc = pass;
-    }
     if (!enc) return false;
 
     MTLViewport vp = { 0.0, 0.0, (double)outW, (double)outH, 0.0, 1.0 };
@@ -553,27 +588,26 @@ void LGTheseusComputeBlurSpecForProfile(LGGlassProfile profile,
         return;
     }
 
-    // LGProfileFolder: exact Folder 27 0.1.16 two-stage blur spec
-    float fullSigmaPt = kClearFullBlurSigmaPt * fminf(fmaxf(kTintSpectrum * 2.0f, 0.0f), 1.0f);
-    float detailSigmaPt = hypotf(fullSigmaPt * kClearDetailShare, kBlurSoftnessPt);
+    // LGProfileFolder: unified single-stage 2-pass linear-paired blur (matches Notification 27)
+    LGGlassPrefs p = prefs ? *prefs : LGDefaultPrefs();
+    LGSanitizePrefs(&p);
+    float fullSigmaPt = LGPrefsFolderBlurSigmaPt(&p) * fminf(fmaxf(kTintSpectrum * 2.0f, 0.0f), 1.0f);
+    if (fullSigmaPt <= 0.01f) {
+        if (outDetailRadius) *outDetailRadius = 0;
+        if (outDetailSigmaPx) *outDetailSigmaPx = 0.0f;
+        if (outCoarseRadius) *outCoarseRadius = 0;
+        if (outCoarseSigmaPx) *outCoarseSigmaPx = 0.0f;
+        return;
+    }
     float coarseSigmaPt = hypotf(fullSigmaPt * kClearCoarseShare, kBlurSoftnessPt);
-
-    float detailSigmaPx = detailSigmaPt * scale;
-    int32_t detailRadius = (int32_t)ceilf(detailSigmaPx * 3.0f);
-    if (detailRadius < 1) detailRadius = 1;
-    if (detailRadius > 32) detailRadius = 32;
-    float detailEffectiveSigma = fminf(detailSigmaPx, (float)detailRadius * 0.5f);
-    if (detailEffectiveSigma < 0.01f) detailEffectiveSigma = 0.01f;
-
-    float extraSigmaPt = sqrtf(fmaxf(coarseSigmaPt * coarseSigmaPt - detailSigmaPt * detailSigmaPt, 0.0f));
-    float extraSigmaPx = extraSigmaPt * scale;
-    int32_t coarseRadius = (int32_t)ceilf(extraSigmaPx * 3.0f);
+    float coarseSigmaPx = coarseSigmaPt * scale;
+    int32_t coarseRadius = (int32_t)ceilf(coarseSigmaPx * 2.5f);
     if (coarseRadius < 1) coarseRadius = 1;
-    if (coarseRadius > 32) coarseRadius = 32;
-    float coarseEffectiveSigma = fmaxf(extraSigmaPx, 0.01f);
+    if (coarseRadius > 24) coarseRadius = 24;
+    float coarseEffectiveSigma = fmaxf(coarseSigmaPx, 0.01f);
 
-    if (outDetailRadius) *outDetailRadius = detailRadius;
-    if (outDetailSigmaPx) *outDetailSigmaPx = detailEffectiveSigma;
+    if (outDetailRadius) *outDetailRadius = 0;
+    if (outDetailSigmaPx) *outDetailSigmaPx = 0.0f;
     if (outCoarseRadius) *outCoarseRadius = coarseRadius;
     if (outCoarseSigmaPx) *outCoarseSigmaPx = coarseEffectiveSigma;
 }
@@ -643,23 +677,28 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
     if (profile == LGProfileNotification) {
         LGGlassPrefs p = prefs ? *prefs : LGDefaultPrefs();
         LGSanitizePrefs(&p);
+        float thick = LGPrefsGlassThicknessScale(&p);
+        float outerThick = LGPrefsOuterThicknessScale(&p);
         float fullSigmaPt = LGPrefsBlurSigmaPt(&p) * fminf(fmaxf(kTintSpectrum * 2.0f, 0.0f), 1.0f);
         float detailSigmaPt = hypotf(fullSigmaPt * kClearDetailShare, kBlurSoftnessPt);
         float coarseSigmaPt = hypotf(fullSigmaPt * kClearCoarseShare, kBlurSoftnessPt);
-        float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f) * LGPrefsInnerRefractionScale(&p);
-        float innerHeightPt = fminf(0.36f * shortSidePt, 20.0f) * LGPrefsInnerRefractionHeightScale(&p);
-        float outerAmountPt = fmaxf(16.0f, shortSidePt * 0.25f) * LGPrefsOuterRefractionScale(&p);
-        float outerHeightPt = fmaxf(16.0f, shortSidePt * 0.2f);
+        float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f) * LGPrefsInnerRefractionScale(&p) * thick;
+        float innerHeightPt = fminf(0.36f * shortSidePt, 20.0f) * LGPrefsInnerRefractionHeightScale(&p) * thick;
+        float outerAmountPt = fmaxf(16.0f, shortSidePt * 0.25f) * LGPrefsOuterRefractionScale(&p) * thick;
+        float outerHeightPt = fmaxf(16.0f, shortSidePt * 0.2f) * outerThick * thick;
+        float outerBandPt = fminf(fminf(12.0f, shortSidePt * 0.25f) * outerThick * thick, shortSidePt * 0.48f);
         float fillR = 0.0f, fillG = 0.0f, fillB = 0.0f, fillA = 0.0f;
-        LGPrefsFaceFillRGBA(&p, &fillR, &fillG, &fillB, &fillA);
-        bool blurEnabled = (hasCoarseBlur && fullSigmaPt > 0.01f && p.blurOpacity > 0);
+        LGPrefsFaceFillRGBA(&p, isDark, &fillR, &fillG, &fillB, &fillA);
+        bool blurEnabled = (hasCoarseBlur && fullSigmaPt > 0.01f && (p.blurOpacity > 0 || p.edgeBlurOpacity > 0));
         float hlGain = LGPrefsHighlightGain(&p);
         float hlBias = LGPrefsHighlightBias(&p);
+        float lightSin = 0.0f, lightCos = 1.0f;
+        LGMapLightAngleSinCos(p.lightAngle, &lightSin, &lightCos);
 
         outParams->viewSize = simd_make_float2(wPx, hPx);
         outParams->cornerRadius = -clampedRadiusPt * scale;
         outParams->opacity = 1.0f;
-        outParams->edgeWidth = LGPrefsEdgeWidthPt(&p) * scale;
+        outParams->edgeWidth = LGPrefsEdgeWidthPt(&p) * scale * thick;
         outParams->iorFactor = 1.2f;
         outParams->luminanceLift = LGPrefsLuminanceLift(&p);
         outParams->rimGlow = 0.3f;
@@ -696,7 +735,8 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
         outParams->chainWarp = simd_make_float4(0.0f, 36.0f * scale, 0.8f * scale, 1.0f);
         outParams->chainItems = simd_make_float4(0.0f, 0.0f, 11.2f * scale, 0.5f);
         outParams->chainSplit = simd_make_float4(LGPrefsChromaticSplitPt(&p) * scale,
-                                                 9.0f * scale, 3.0f * scale, 2.0f);
+                                                 LGPrefsChromaticBandPt(&p) * scale,
+                                                 LGPrefsChromaticFadePt(&p) * scale, 2.0f);
         outParams->chainInner = simd_make_float4(innerAmountPt * scale, innerHeightPt * scale, 0.0f, 0.0f);
         outParams->tintModel = isDark
             ? simd_make_float4(0.0f, 0.0f, 0.103f, 0.146f)
@@ -721,12 +761,15 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
         outParams->glassOuter = simd_make_float4(outerAmountPt * scale,
                                                  outerHeightPt * scale,
                                                  LGPrefsOuterRefractionShare(&p),
-                                                 fminf(12.0f, shortSidePt * 0.25f) * scale);
+                                                 outerBandPt * scale);
         outParams->glassTintRed = simd_make_float4(0.3125f, 0.0f, 0.0f, -0.25f);
         outParams->glassTintGreen = simd_make_float4(0.0f, 0.3125f, 0.0f, -0.25f);
         outParams->glassTintBlue = simd_make_float4(0.0f, 0.0f, 0.3125f, -0.25f);
         outParams->bodyCurveInfo = simd_make_float4(0.0f, 0.0f, 1.0f, 0.0f);
         outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);
+        outParams->lens26Blue0 = simd_make_float4(LGPrefsEdgeGlowWidthScale(&p),
+                                                  lightSin, lightCos,
+                                                  LGPrefsGlassVisibilityBlend(&p));
         outParams->flexBigBlue = simd_make_float4(LGPrefsEdgeDarkGain(&p),
                                                   LGPrefsEdgeGlowGain(&p),
                                                   LGPrefsEdgeGlowMix(&p),
@@ -734,19 +777,24 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
         return;
     }
 
-    // Shared base for LGProfileFolder (0.1.16) and LGProfileDock (0.1.32)
-    float fullSigmaPt = kClearFullBlurSigmaPt * fminf(fmaxf(kTintSpectrum * 2.0f, 0.0f), 1.0f);
+    // Shared base for LGProfileFolder (0.1.16) and LGProfileDock (0.1.32), each using independent prefs.
+    LGGlassPrefs p = prefs ? *prefs : LGDefaultPrefs();
+    LGSanitizePrefs(&p);
+    const float fThick = (profile == LGProfileFolder) ? LGPrefsFolderThicknessScale(&p) : 1.0f;
+    const float fRef = (profile == LGProfileFolder) ? LGPrefsFolderRefractionScale(&p) : 1.0f;
+    const float rawBlurPt = (profile == LGProfileFolder) ? LGPrefsFolderBlurSigmaPt(&p) : kClearFullBlurSigmaPt;
+    float fullSigmaPt = rawBlurPt * fminf(fmaxf(kTintSpectrum * 2.0f, 0.0f), 1.0f);
     float detailSigmaPt = hypotf(fullSigmaPt * kClearDetailShare, kBlurSoftnessPt);
     float coarseSigmaPt = hypotf(fullSigmaPt * kClearCoarseShare, kBlurSoftnessPt);
-    float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f);
-    float innerHeightPt = fminf(0.36f * shortSidePt, 20.0f);
-    float outerAmountPt = fmaxf(16.0f, shortSidePt * 0.25f);
-    float outerHeightPt = fmaxf(16.0f, shortSidePt * 0.2f);
+    float innerAmountPt = fminf(0.65f * shortSidePt, 60.0f) * fRef * fThick;
+    float innerHeightPt = fminf(0.36f * shortSidePt, 20.0f) * fThick;
+    float outerAmountPt = fmaxf(16.0f, shortSidePt * 0.25f) * fRef * fThick;
+    float outerHeightPt = fmaxf(16.0f, shortSidePt * 0.2f) * fThick;
 
     outParams->viewSize = simd_make_float2(wPx, hPx);
     outParams->cornerRadius = -clampedRadiusPt * scale;
     outParams->opacity = 1.0f;
-    outParams->edgeWidth = 10.0f * scale;
+    outParams->edgeWidth = 10.0f * scale * fThick;
     outParams->iorFactor = 1.2f;
     outParams->luminanceLift = 31.0f / 255.0f;
     outParams->rimGlow = 0.3f;
@@ -807,12 +855,25 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
 
     if (profile == LGProfileFolder) {
         // Folder 27 0.1.16: original Vendor side-band, 2-stage blur, zero shader shadow (shadow is on unclipped host)
+        float fillR = 0.0f, fillG = 0.0f, fillB = 0.0f, fillA = 0.0f;
+        LGPrefsFolderFaceFillRGBA(&p, &fillR, &fillG, &fillB, &fillA);
+        float lightSin = 0.0f, lightCos = 1.0f;
+        LGMapLightAngleSinCos(p.folderLightAngle, &lightSin, &lightCos);
+        bool folderBlurEnabled = (hasCoarseBlur && fullSigmaPt > 0.01f);
+        outParams->glassFaceFill = simd_make_float4(fillR, fillG, fillB, fillA);
         outParams->glassShadow = simd_make_float4(0.0f, 0.0f, dropShadowSigmaPt * scale, 8.03f * scale);
-        outParams->glassBlur = simd_make_float4(0.0f, 0.0f, isDark ? 1.0f : 0.0f, hasCoarseBlur ? 1.0f : 0.0f);
+        outParams->glassBlur = simd_make_float4(0.0f, 0.0f, isDark ? 1.0f : 0.0f, folderBlurEnabled ? 1.0f : 0.0f);
+        outParams->lens26Blue0 = simd_make_float4(LGPrefsFolderGlowWidthScale(&p), lightSin, lightCos, 1.0f);
+        outParams->flexBigBlue = simd_make_float4(1.0f, LGPrefsFolderGlowGain(&p), LGPrefsFolderGlowMix(&p), 1.0f);
         return;
     }
 
-    // LGProfileDock: exact dock27 0.1.32 optics (zero blur, 1.6x lighting, 0.75x refraction, 0.0864 ring, 0.48x glow)
+    // LGProfileDock: exact dock27 0.1.32 optics at v==50, modulated by independent Dock sliders
+    const float dThick = LGPrefsDockThicknessScale(&p);
+    const float dRef = LGPrefsDockRefractionScale(&p);
+    float lightSin = 0.0f, lightCos = 1.0f;
+    LGMapLightAngleSinCos(p.dockLightAngle, &lightSin, &lightCos);
+    outParams->edgeWidth = 10.0f * scale * dThick;
     outParams->glassShadow = simd_make_float4(0.0f, 0.0f, dropShadowSigmaPt * scale, 8.03f * scale);
     outParams->glassBlur = simd_make_float4(0.0f, 0.0f, isDark ? 1.0f : 0.0f, 0.0f);
     outParams->rimGlow *= 1.6f;
@@ -826,10 +887,14 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
     outParams->glassHighlight.z *= 1.6f;
     outParams->glassShadow.z *= 1.6f;
     outParams->glassShadow.w *= 1.6f;
-    outParams->mergeParams.w *= 0.75f;
-    outParams->chainInner.x *= 0.75f;
-    outParams->glassOuter.x *= 0.75f;
-    outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;
+    outParams->mergeParams.w *= dRef * dThick;
+    outParams->chainInner.x *= dRef * dThick;
+    outParams->chainInner.y *= dThick;
+    outParams->glassOuter.x *= dRef * dThick;
+    outParams->glassOuter.y *= dThick;
+    outParams->glassShadow.x = LGPrefsDockInnerShadow(&p);
+    outParams->lens26Blue0 = simd_make_float4(LGPrefsDockGlowWidthScale(&p), lightSin, lightCos, 1.0f);
+    outParams->flexBigBlue = simd_make_float4(1.0f, LGPrefsDockGlowGain(&p), LGPrefsDockGlowMix(&p), 1.0f);
 }
 
 BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
@@ -847,8 +912,9 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
     if (!device || !commandBuffer || !sourceTexture || !destinationTexture || !mappingPtr ||
         origSrcW == 0 || origSrcH == 0) return NO;
     if (profile == LGProfileDock) {
-        return LGTheseusRenderDockToDestination(device, explicitLibrary, commandBuffer,
-                                                sourceTexture, destinationTexture, geometry, isDark);
+        return LGTheseusRenderDockToDestinationWithPrefs(device, explicitLibrary, commandBuffer,
+                                                         sourceTexture, destinationTexture,
+                                                         geometry, isDark, prefs);
     }
 
     const LGTheseusSurfaceMapping &mapping = *mappingPtr;
@@ -875,34 +941,30 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
     const NSUInteger cropH = (NSUInteger)mapping.cropH;
     const bool tinyClipSliver = (cropW < 6u || cropH < 6u);
 
-    const NSUInteger blurW = (profile == LGProfileFolder)
-        ? ((cropW + 1) / 2)
-        : ((cropW >= 64) ? ((cropW + 1) / 2) : cropW);
-    const NSUInteger blurH = (profile == LGProfileFolder)
-        ? ((cropH + 1) / 2)
-        : ((cropH >= 32) ? ((cropH + 1) / 2) : cropH);
+    // Quarter-res blur for large surfaces (> 512px) and half-res otherwise:
+    // cuts GPU blur pixel load up to 16x with zero visible softness loss.
+    const NSUInteger blurW = (cropW > 512u) ? ((cropW + 3u) / 4u)
+                           : ((cropW >= 32u) ? ((cropW + 1u) / 2u) : cropW);
+    const NSUInteger blurH = (cropH > 512u) ? ((cropH + 3u) / 4u)
+                           : ((cropH >= 32u) ? ((cropH + 1u) / 2u) : cropH);
     const float blurScaleX = (float)blurW / (float)cropW;
     const float blurScaleY = (float)blurH / (float)cropH;
     const float blurPixelsPerPoint = pixelsPerPoint * 0.5f * (blurScaleX + blurScaleY);
 
-    LGGlassPrefs activePrefs = (profile == LGProfileNotification && prefs) ? *prefs : LGDefaultPrefs();
+    LGGlassPrefs activePrefs = prefs ? *prefs : LGDefaultPrefs();
     LGSanitizePrefs(&activePrefs);
 
     const MTLPixelFormat destFormat = destinationTexture.pixelFormat;
     const MTLPixelFormat scratchFormat = MTLPixelFormatBGRA8Unorm;
     const uintptr_t cmdKey = (uintptr_t)(__bridge void *)commandBuffer;
-    const bool wantThreeScratch = (profile == LGProfileFolder);
 
     PipelineSet pipes{};
     id<MTLBuffer> quadBuffer = nil;
     id<MTLBuffer> zeroMergeBuffer = nil;
     id<MTLTexture> clearTex = nil;
-    id<MTLBuffer> detailWeights = nil;
     id<MTLBuffer> coarseWeights = nil;
-    int32_t detailPairCount = 0;
     int32_t coarsePairCount = 0;
     id<MTLTexture> scratchA = nil;
-    id<MTLTexture> detailTex = nil;
     id<MTLTexture> coarseTex = nil;
     uint64_t ownedEntryId = 0;
     RenderUniformSet uniforms{};
@@ -922,40 +984,29 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
         LGRenderUniformKey uKey{profile, fullW, fullH, radiusPt, pixelsPerPoint, blurPixelsPerPoint,
                                 isDark, continuousCapsule, activePrefs};
         uniforms = gUniformCache.get(uKey, BuildRenderUniformSet);
-        needsBlur = !tinyClipSliver && ((profile == LGProfileFolder) ? true : (uniforms.coarseRadius > 0));
+        needsBlur = !tinyClipSliver && (uniforms.coarseRadius > 0);
 
         if (needsBlur) {
-            if (profile == LGProfileFolder) {
-                detailWeights = WeightsBufferLocked(device, uniforms.detailRadius, uniforms.detailSigma, &detailPairCount);
-                coarseWeights = WeightsBufferLocked(device, uniforms.coarseRadius, uniforms.coarseSigma, &coarsePairCount);
-                if (!detailWeights || !coarseWeights) return NO;
-            } else {
-                coarseWeights = WeightsBufferLocked(device, uniforms.coarseRadius, uniforms.coarseSigma, &coarsePairCount);
-                if (!coarseWeights) return NO;
-            }
+            coarseWeights = WeightsBufferLocked(device, uniforms.coarseRadius, uniforms.coarseSigma, &coarsePairCount);
+            if (!coarseWeights) return NO;
 
             if (gActiveCmdScratch) {
                 for (const auto &entry : *gActiveCmdScratch) {
                     if (entry.cmdKey == cmdKey && entry.format == scratchFormat &&
-                        entry.width >= blurW && entry.height >= blurH &&
-                        (!wantThreeScratch || entry.texC != nil)) {
+                        entry.width >= blurW && entry.height >= blurH) {
                         scratchA = entry.texA;
                         coarseTex = entry.texB;
-                        detailTex = entry.texC;
                         break;
                     }
                 }
             }
             if (!scratchA) {
                 NSUInteger reqW = blurW < 320u ? 320u : blurW;
-                NSUInteger reqH = blurH < 128u ? 128u : blurH;
+                NSUInteger reqH = blurH < 192u ? 192u : blurH;
                 scratchA = CheckoutBucketedScratchLocked(device, reqW, reqH, scratchFormat, false);
-                coarseTex = scratchA ? CheckoutBucketedScratchLocked(device, reqW, reqH, scratchFormat, wantThreeScratch) : nil;
-                detailTex = (wantThreeScratch && coarseTex)
-                    ? CheckoutBucketedScratchLocked(device, coarseTex.width, coarseTex.height, scratchFormat, true)
-                    : nil;
-                if (!scratchA || !coarseTex || (wantThreeScratch && !detailTex)) {
-                    CheckinScratchLocked(scratchA, coarseTex, detailTex);
+                coarseTex = scratchA ? CheckoutBucketedScratchLocked(device, reqW, reqH, scratchFormat, false) : nil;
+                if (!scratchA || !coarseTex) {
+                    CheckinScratchLocked(scratchA, coarseTex, nil);
                     return NO;
                 }
                 ownedEntryId = ++gCmdScratchSeq;
@@ -963,21 +1014,17 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
                 if (gActiveCmdScratch->size() < kMaxActiveCmdEntries) {
                     NSUInteger sharedW = scratchA.width < coarseTex.width ? scratchA.width : coarseTex.width;
                     NSUInteger sharedH = scratchA.height < coarseTex.height ? scratchA.height : coarseTex.height;
-                    if (detailTex) {
-                        if (detailTex.width < sharedW) sharedW = detailTex.width;
-                        if (detailTex.height < sharedH) sharedH = detailTex.height;
-                    }
                     gActiveCmdScratch->push_back({cmdKey, ownedEntryId, sharedW, sharedH,
-                                                  scratchFormat, scratchA, coarseTex, detailTex});
+                                                  scratchFormat, scratchA, coarseTex, nil});
                 }
             }
         }
     }
 
     if (ownedEntryId) {
-        id<MTLTexture> cb0 = scratchA, cb1 = coarseTex, cb2 = detailTex;
+        id<MTLTexture> cb0 = scratchA, cb1 = coarseTex;
         [commandBuffer addCompletedHandler:^(__unused id<MTLCommandBuffer> completed) {
-            ReleaseActiveCmdScratch(ownedEntryId, cb0, cb1, cb2);
+            ReleaseActiveCmdScratch(ownedEntryId, cb0, cb1, nil);
         }];
     }
 
@@ -1000,49 +1047,8 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
     id<MTLTexture> tex0 = sourceTexture;
     id<MTLTexture> tex3 = sourceTexture;
 
-    if (needsBlur && profile == LGProfileFolder) {
-        const float sW = (float)scratchA.width, sH = (float)scratchA.height;
-        const float sU1 = (float)blurW / sW, sV1 = (float)blurH / sH;
-        const simd_float4 sBounds = simd_make_float4(0.5f / sW, 0.5f / sH,
-                                                     fmaxf(((float)blurW - 0.5f) / sW, 0.5f / sW),
-                                                     fmaxf(((float)blurH - 0.5f) / sH, 0.5f / sH));
-        const float dW = (float)detailTex.width, dH = (float)detailTex.height;
-        const float dU1 = (float)blurW / dW, dV1 = (float)blurH / dH;
-        const simd_float4 dBounds = simd_make_float4(0.5f / dW, 0.5f / dH,
-                                                     fmaxf(((float)blurW - 0.5f) / dW, 0.5f / dW),
-                                                     fmaxf(((float)blurH - 0.5f) / dH, 0.5f / dH));
-        const simd_float2 srcVTexel = simd_make_float2(0.0f, srcVSpan / (float)blurH);
-        const simd_float2 sHTexel = simd_make_float2(1.0f / sW, 0.0f);
-        const simd_float2 dVTexel = simd_make_float2(0.0f, 1.0f / dH);
-
-        // Stage 1 (Detail): source -> scratchA -> detailTex
-        if (!EncodeSubrectBlurPass(commandBuffer, pipes.blurV, sourceTexture, scratchA,
-                                   blurW, blurH, srcU0, srcV0, srcU1, srcV1,
-                                   srcBounds, srcVTexel, detailWeights, detailPairCount) ||
-            !EncodeSubrectBlurPass(commandBuffer, pipes.blurH, scratchA, detailTex,
-                                   blurW, blurH, 0.0f, 0.0f, sU1, sV1,
-                                   sBounds, sHTexel, detailWeights, detailPairCount)) {
-            return NO;
-        }
-        // Stage 2 (Coarse): detailTex -> scratchA -> coarseTex
-        if (!EncodeSubrectBlurPass(commandBuffer, pipes.blurV, detailTex, scratchA,
-                                   blurW, blurH, 0.0f, 0.0f, dU1, dV1,
-                                   dBounds, dVTexel, coarseWeights, coarsePairCount) ||
-            !EncodeSubrectBlurPass(commandBuffer, pipes.blurH, scratchA, coarseTex,
-                                   blurW, blurH, 0.0f, 0.0f, sU1, sV1,
-                                   sBounds, sHTexel, coarseWeights, coarsePairCount)) {
-            return NO;
-        }
-        // detailTex & coarseTex share the exact same 64px bucket dimensions
-        const float cW = (float)coarseTex.width, cH = (float)coarseTex.height;
-        const float cMinU = 0.5f / cW, cMinV = 0.5f / cH;
-        const float cMaxU = ((float)blurW - 0.5f) / cW, cMaxV = ((float)blurH - 0.5f) / cH;
-        blurRect = simd_make_float4(0.0f, 0.0f, (float)blurW / cW, (float)blurH / cH);
-        blurBounds = simd_make_float4(cMinU, cMinV, fmaxf(cMaxU, cMinU), fmaxf(cMaxV, cMinV));
-        tex0 = detailTex;
-        tex3 = coarseTex;
-    } else if (needsBlur) {
-        // LGProfileNotification: 2-pass linear-paired blur (source -> scratchA -> coarseTex)
+    if (needsBlur) {
+        // Unified 2-pass linear-paired blur (Notification & Folder): source -> scratchA -> coarseTex
         const float sW = (float)scratchA.width, sH = (float)scratchA.height;
         const float sU1 = (float)blurW / sW, sV1 = (float)blurH / sH;
         const simd_float4 sBounds = simd_make_float4(0.5f / sW, 0.5f / sH,
@@ -1081,26 +1087,13 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
         ? simd_make_float4(mapping.clipOffsetX, mapping.clipOffsetY, vpW, vpH)
         : simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    MTLRenderPassDescriptor *finalPass = nil;
-    {
-        ScopedUnfairLock guard(&gRenderLock);
-        finalPass = gReusableFinalPassDesc;
-        gReusableFinalPassDesc = nil;
-    }
-    if (!finalPass) {
-        finalPass = [MTLRenderPassDescriptor renderPassDescriptor];
-        finalPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    }
+    MTLRenderPassDescriptor *finalPass = ThreadLocalFinalPassDesc();
     finalPass.colorAttachments[0].texture = destinationTexture;
     // NEVER clear destinationTexture for Folder or Notification (zero black corner artifacts).
     finalPass.colorAttachments[0].loadAction = mapping.coversFullDestination ? MTLLoadActionDontCare : MTLLoadActionLoad;
 
     id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:finalPass];
     finalPass.colorAttachments[0].texture = nil;
-    {
-        ScopedUnfairLock guard(&gRenderLock);
-        if (!gReusableFinalPassDesc) gReusableFinalPassDesc = finalPass;
-    }
     if (!enc) return NO;
 
     MTLViewport viewport = { (double)mapping.dstX, (double)mapping.dstY, (double)vpW, (double)vpH, 0.0, 1.0 };
@@ -1126,6 +1119,19 @@ BOOL LGTheseusRenderDockToDestination(id<MTLDevice> device,
                                       id<MTLTexture> destinationTexture,
                                       const LGGeometryState *geometry,
                                       bool isDark) {
+    return LGTheseusRenderDockToDestinationWithPrefs(device, explicitLibrary, commandBuffer,
+                                                     sourceTexture, destinationTexture,
+                                                     geometry, isDark, nullptr);
+}
+
+BOOL LGTheseusRenderDockToDestinationWithPrefs(id<MTLDevice> device,
+                                               id<MTLLibrary> explicitLibrary,
+                                               id<MTLCommandBuffer> commandBuffer,
+                                               id<MTLTexture> sourceTexture,
+                                               id<MTLTexture> destinationTexture,
+                                               const LGGeometryState *geometry,
+                                               bool isDark,
+                                               const LGGlassPrefs *prefs) {
     if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;
     if (sourceTexture.usage != MTLTextureUsageUnknown &&
         !(sourceTexture.usage & MTLTextureUsageShaderRead)) return NO;
@@ -1154,10 +1160,13 @@ BOOL LGTheseusRenderDockToDestination(id<MTLDevice> device,
         continuousCapsule = geometry->continuousCapsule;
     }
 
+    LGGlassPrefs activePrefs = prefs ? *prefs : LGDefaultPrefs();
+    LGSanitizePrefs(&activePrefs);
+
     double originX = dstW > srcW ? (double)(dstW - srcW) * 0.5 : 0.0;
     double originY = dstH > srcH ? (double)(dstH - srcH) * 0.5 : 0.0;
     const LGRenderUniformKey uniformKey{LGProfileDock, vpW, vpH, radiusPt, pixelsPerPoint,
-                                        0.0f, isDark, continuousCapsule, LGDefaultPrefs()};
+                                        0.0f, isDark, continuousCapsule, activePrefs};
     LGTheseusGlassParams fallbackParams{};
     MTLPixelFormat destFormat = destinationTexture.pixelFormat;
 
@@ -1166,7 +1175,6 @@ BOOL LGTheseusRenderDockToDestination(id<MTLDevice> device,
     id<MTLBuffer> zeroMergeBuffer = nil;
     id<MTLBuffer> uniformBuffer = nil;
     id<MTLTexture> clearTex = nil;
-    MTLRenderPassDescriptor *finalPass = nil;
 
     {
         ScopedUnfairLock guard(&gRenderLock);
@@ -1179,26 +1187,15 @@ BOOL LGTheseusRenderDockToDestination(id<MTLDevice> device,
         if (!quadBuffer || !zeroMergeBuffer || !clearTex) return NO;
         if (!EnsurePipelinesLocked(device, library, MTLPixelFormatBGRA8Unorm, destFormat, &pipes)) return NO;
         uniformBuffer = EnsureDockUniformBufferLocked(device, uniformKey, &fallbackParams);
-        finalPass = gReusableDockPassDesc;
-        gReusableDockPassDesc = nil;
     }
 
-    if (!finalPass) {
-        finalPass = [MTLRenderPassDescriptor renderPassDescriptor];
-        finalPass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        finalPass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
-        finalPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    }
+    MTLRenderPassDescriptor *finalPass = ThreadLocalDockPassDesc();
     finalPass.colorAttachments[0].texture = destinationTexture;
+    finalPass.colorAttachments[0].loadAction = (dstW == srcW && dstH == srcH)
+        ? MTLLoadActionDontCare : MTLLoadActionClear;
 
     id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:finalPass];
     finalPass.colorAttachments[0].texture = nil;
-    {
-        ScopedUnfairLock guard(&gRenderLock);
-        if (gDevice == device && !gReusableDockPassDesc) {
-            gReusableDockPassDesc = finalPass;
-        }
-    }
     if (!enc) return NO;
 
     MTLViewport viewport = { originX, originY, (double)vpW, (double)vpH, 0.0, 1.0 };
@@ -1227,9 +1224,6 @@ void LGTheseusRendererShutdown(void) {
     gQuadBuffer = nil;
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
-    gReusableDockPassDesc = nil;
-    gReusableBlurPassDesc = nil;
-    gReusableFinalPassDesc = nil;
     gPipelinesByFormat = nil;
     gUniformCache.clear();
     ClearDockUniformBuffersLocked();

@@ -120,14 +120,20 @@ uint64_t LGBackboardReadyState(void) {
 #ifdef LG_TESTING
     return LG_READY_IDENTITY_HOOKED;
 #else
+    static CFAbsoluteTime gLGReadyLastCheck = 0.0;
     if (!gLGReadyChecked || gLGReadyCached == LG_READY_OFF) {
         LGRefreshReadyFromNotify();
+        gLGReadyLastCheck = CFAbsoluteTimeGetCurrent();
         return gLGReadyCached;
     }
     if (gLGReadyToken >= 0) {
-        int changed = 0;
-        if (notify_check(gLGReadyToken, &changed) == NOTIFY_STATUS_OK && changed != 0) {
-            LGRefreshReadyFromNotify();
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - gLGReadyLastCheck >= 0.25) {
+            gLGReadyLastCheck = now;
+            int changed = 0;
+            if (notify_check(gLGReadyToken, &changed) == NOTIFY_STATUS_OK && changed != 0) {
+                LGRefreshReadyFromNotify();
+            }
         }
     }
     return gLGReadyCached;

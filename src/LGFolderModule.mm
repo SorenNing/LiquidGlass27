@@ -12,6 +12,7 @@
 #include <string.h>
 
 static bool gLGFolderUsedSlots[LG_FOLDER_SLOT_COUNT] = {};
+static uint8_t gLGFolderRefreshVariant = 0;
 static char kLGFolderBindingKey, kLGFolderLifecycleKey, kLGFolderMaterialBindingKey;
 
 @class LGFolderBinding;
@@ -105,6 +106,12 @@ static BOOL LGIsLibraryPodView(UIView *view) {
 @property(nonatomic) uint32_t localSlot; // [0 .. 511]
 @property(nonatomic) uint32_t globalSlot; // LG_FOLDER_SLOT_BASE + localSlot
 @property(nonatomic) uint64_t packed;
+@property(nonatomic) uint64_t cachedReadyState;
+@property(nonatomic) uint8_t cachedRefreshVariant;
+@property(nonatomic) CGFloat cachedWidth;
+@property(nonatomic) CGFloat cachedHeight;
+@property(nonatomic) BOOL cachedDark;
+@property(nonatomic) float cachedShadowOpacity;
 @property(nonatomic) BOOL active;
 @property(nonatomic) BOOL needsConfigSync;
 @property(nonatomic) BOOL backdropIsMaterialRoot;
@@ -261,12 +268,13 @@ static BOOL LGFolderApply(LGFolderBinding *binding, NSString *name, BOOL probe) 
     @try {
         if (binding.needsConfigSync) {
             LGFolderSetIfChanged(layer, @"enabled", @YES);
-            LGFolderSetIfChanged(layer, @"scale", @1.0);
+            // Low-power 0.5x capture + 32-bit BGRA8Unorm (8x lower GPU memory bandwidth; native @3x icons & corners)
+            LGFolderSetIfChanged(layer, @"scale", @0.5);
             LGFolderSetIfChanged(layer, @"ignoresScreenClip", @NO);
             LGFolderSetIfChanged(layer, @"marginWidth", @0.0);
             LGFolderSetIfChanged(layer, @"zoom", @0.0);
             LGFolderSetIfChanged(layer, @"allowsInPlaceFiltering", @NO);
-            LGFolderSetIfChanged(layer, @"reducesCaptureBitDepth", @NO);
+            LGFolderSetIfChanged(layer, @"reducesCaptureBitDepth", @YES);
             LGFolderSetIfChanged(layer, @"zoomEnabled", @NO);
             LGFolderSetIfChanged(layer, @"usesGlobalGroupNamespace", @NO);
             LGFolderSetIfChanged(layer, @"layerUsesCoreImageFilters", @NO);
@@ -550,10 +558,12 @@ static void LGUpdateFolderShadow(UIView *view, UIView *material, CGFloat radius)
         black = CGColorCreate(space, components);
         CGColorSpaceRelease(space);
     });
+    LGGlassPrefs p = LGCurrentPrefs();
+    float targetOpacity = LGPrefsFolderShadowOpacity(&p);
     if (state.shadowHost == host &&
         CGRectEqualToRect(state.shadowRect, rect) &&
         fabs(state.shadowCorner - radius) < 0.0001 &&
-        host.shadowOpacity == 0.0156f &&
+        fabsf(host.shadowOpacity - targetOpacity) <= 1e-4f &&
         fabs(host.shadowRadius - 2.8) <= 0.0001 &&
         fabs(host.shadowOffset.width) <= 0.0001 &&
         fabs(host.shadowOffset.height - 8.03) <= 0.0001 &&
@@ -576,7 +586,7 @@ static void LGUpdateFolderShadow(UIView *view, UIView *material, CGFloat radius)
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     host.shadowColor = black;
-    host.shadowOpacity = 0.0156f;
+    host.shadowOpacity = targetOpacity;
     host.shadowRadius = 2.8;
     host.shadowOffset = CGSizeMake(0.0, 8.03);
     CGPathRef path = CGPathCreateWithRoundedRect(rect, radius, radius, NULL);
@@ -684,6 +694,33 @@ static void LGFolderRefreshBody(UIView *view) {
         if (binding.active) LGFolderApply(binding, binding.filterName, binding.probe);
         return;
     }
+
+    // O(1) steady-state fast path during 120Hz Home Screen / App Library scrolling:
+    // skips superview radius walks, NSString formatting, convertRect & CGPath recreation.
+    if (binding && binding.active && !binding.needsConfigSync && binding.owner == view &&
+        binding.material && binding.backdrop && binding.cachedFilter &&
+        binding.cachedReadyState == ready &&
+        binding.cachedRefreshVariant == gLGFolderRefreshVariant &&
+        (binding.material == view || binding.material.superview == view)) {
+        CALayer *cachedLayer = binding.backdrop;
+        CGRect cb = cachedLayer.bounds;
+        BOOL curDark = (view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        LGGlassPrefs curPrefs = LGCurrentPrefs();
+        float curShadowOp = LGPrefsFolderShadowOpacity(&curPrefs);
+        if (fabs(cb.size.width - binding.cachedWidth) <= 0.01 &&
+            fabs(cb.size.height - binding.cachedHeight) <= 0.01 &&
+            curDark == binding.cachedDark &&
+            fabsf(curShadowOp - binding.cachedShadowOpacity) <= 1e-4f &&
+            lifecycle.shadowHost != nil &&
+            (!binding.suppressVisualStyling ||
+             (cachedLayer.backgroundColor == NULL && cachedLayer.compositingFilter == nil))) {
+            NSArray *curFilters = cachedLayer.filters;
+            if (curFilters.count == 1 && curFilters.firstObject == binding.cachedFilter) {
+                return;
+            }
+        }
+    }
+
     UIView *material = LGFolderBackdropHost(view);
     if (!material || CGRectIsEmpty(material.bounds)) {
         LGDeferFolder(view, binding);
@@ -766,8 +803,8 @@ static void LGFolderRefreshBody(UIView *view) {
         lock.layer = layer;
         lock.recordOriginals = YES;
         lock.suppressVisualStyling = binding.suppressVisualStyling;
-        lock.targetScale = 1.0;
-        lock.targetReducesBitDepth = NO;
+        lock.targetScale = 0.5;
+        lock.targetReducesBitDepth = YES;
         lock.groupName = binding.groupName;
         lock.groupNamespace = @"com.ning.liquidglass27.folder";
         lock.originalFilters = layer.filters;
@@ -792,9 +829,22 @@ static void LGFolderRefreshBody(UIView *view) {
         binding.packed = packed;
     }
 
-    if (LGFolderApply(binding, binding.filterName, ready == LG_READY_PROBE_FALLBACK)) {
+    NSString *filterName = binding.filterName;
+    if (!filterName.length || binding.cachedRefreshVariant != gLGFolderRefreshVariant) {
+        filterName = [NSString stringWithFormat:@LG_FILTER_PREFIX "f.%u.light.v%u",
+                      binding.localSlot, (unsigned)gLGFolderRefreshVariant];
+        binding.filterName = filterName;
+    }
+    if (LGFolderApply(binding, filterName, ready == LG_READY_PROBE_FALLBACK)) {
         LGCancelFolderRetry(lifecycle);
         LGUpdateFolderShadow(view, material, radius);
+        LGGlassPrefs curPrefs = LGCurrentPrefs();
+        binding.cachedReadyState = ready;
+        binding.cachedRefreshVariant = gLGFolderRefreshVariant;
+        binding.cachedWidth = width;
+        binding.cachedHeight = height;
+        binding.cachedDark = dark;
+        binding.cachedShadowOpacity = LGPrefsFolderShadowOpacity(&curPrefs);
     } else {
         LGDeferFolder(view, binding);
     }
@@ -1041,6 +1091,7 @@ void LGFolderModuleInstall(void) {
                 }];
         }
         LGRegisterPrefsListener(^(__unused const LGGlassPrefs *prefs) {
+            gLGFolderRefreshVariant ^= 1u;
             LGFolderModuleRefreshAll();
         });
         LGRegisterReadyListener(^{

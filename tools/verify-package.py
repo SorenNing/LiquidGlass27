@@ -116,7 +116,11 @@ def verify(deb, scheme):
     pl = prefix + 'Library/PreferenceLoader/Preferences/'
     docs = prefix + 'usr/share/doc/com.ning.liquidglass27/'
     expected = {base + n + e for n in ('LiquidGlass27', 'LiquidGlass27Backboard') for e in ('.dylib', '.plist')}
-    expected |= {pb + n for n in ('LiquidGlass27Prefs', 'Info.plist', 'Root.plist', '_CodeSignature/CodeResources')}
+    expected |= {pb + n for n in (
+        'LiquidGlass27Prefs', 'Info.plist', 'Root.plist',
+        'Notification.plist', 'Folder.plist', 'Dock.plist',
+        '_CodeSignature/CodeResources'
+    )}
     expected.add(pl + 'LiquidGlass27.plist')
     expected |= {docs + n for n in ('NOTICE', 'Theseus-LICENSE', 'Theseus-NOTICE')}
     if scheme == 'roothide':
@@ -129,10 +133,19 @@ def verify(deb, scheme):
     require(all(hashlib.md5(data).hexdigest() == md5[name] for name, data in files.items()), 'Payload md5 mismatch')
 
     root_plist = plistlib.loads(files[pb + 'Root.plist'])
+    groups = [it for it in root_plist.get('items', []) if it.get('cell') == 'PSGroupCell']
     switches = [it for it in root_plist.get('items', []) if it.get('cell') == 'PSSwitchCell']
-    sliders = [it for it in root_plist.get('items', []) if it.get('cell') == 'PSSliderCell']
+    links = [it for it in root_plist.get('items', []) if it.get('cell') == 'PSLinkCell']
+    require(len(groups) == 3, f'Expected 3 home cards, got {len(groups)}')
     require(len(switches) == 3, f'Expected 3 module switches, got {len(switches)}')
-    require(len(sliders) == 17, f'Expected 17 notification sliders, got {len(sliders)}')
+    require(len(links) == 3, f'Expected 3 detail links, got {len(links)}')
+    for fname, expected_cnt in [('Notification.plist', 27), ('Folder.plist', 8), ('Dock.plist', 7)]:
+        sub_plist = plistlib.loads(files[pb + fname])
+        sub_sliders = [it for it in sub_plist.get('items', []) if it.get('cell') == 'PSSliderCell']
+        require(len(sub_sliders) == expected_cnt, f'Expected {expected_cnt} sliders in {fname}, got {len(sub_sliders)}')
+        for idx, s in enumerate(sub_sliders, 1):
+            require(s.get('cellClass') == 'LGSliderCell', f'{fname} slider {idx} missing LGSliderCell')
+            require(str(s.get('label', '')).startswith(f'{idx}. '), f'{fname} slider {idx} missing numbered title')
     require(platform.system() == 'Darwin', 'Native codesign verification requires macOS')
 
     bins = []

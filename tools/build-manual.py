@@ -84,7 +84,7 @@ def main():
         run(['codesign', '--verify', '--strict', dest])
         shutil.copyfile(P / folder / 'Filter.plist', dylibs / (name + '.plist'))
 
-    # Native iOS Settings PreferenceBundle (3 module switches + 17 Notification live sliders, zero PNG icons).
+    # Native iOS Settings PreferenceBundle (3-card Root + 3 detail pages: 27 Notification / 8 Folder / 7 Dock sliders, zero PNG icons).
     prefs_bundle = stage / prefix / 'Library/PreferenceBundles/LiquidGlass27Prefs.bundle'
     prefs_bundle.mkdir(parents=True)
     prefs_loader = stage / prefix / 'Library/PreferenceLoader/Preferences'
@@ -105,8 +105,8 @@ def main():
     if args.scheme == 'roothide':
         prefs_flags += ['-L' + str(P / 'packaging/stubs'), '-Wl,-needed-lroothide']
     run(tool('clang++') + target + prefs_flags + [prefs_obj, '-o', prefs_dest])
-    shutil.copyfile(P / 'prefs/Resources/Info.plist', prefs_bundle / 'Info.plist')
-    shutil.copyfile(P / 'prefs/Resources/Root.plist', prefs_bundle / 'Root.plist')
+    for plist_src in sorted((P / 'prefs/Resources').glob('*.plist')):
+        shutil.copyfile(plist_src, prefs_bundle / plist_src.name)
     shutil.copyfile(P / 'prefs/LiquidGlass27.plist', prefs_loader / 'LiquidGlass27.plist')
     prefs_dest.chmod(0o755)
     run(['codesign', '--force', '--sign', '-', '--timestamp=none', prefs_bundle])
