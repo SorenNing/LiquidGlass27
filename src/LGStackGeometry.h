@@ -14,25 +14,27 @@ static inline bool LGValidStackRect(LGStackRect rect) {
         isfinite(rect.x + rect.width) && isfinite(rect.y + rect.height);
 }
 
-// Geometry predicate for iOS 17 notification stacks (handles both 1st and 2nd rear
-// cards tucked behind a front card, where iOS scales rear cards down to ~0.78-0.94x
-// width and shifts their bottom edge down by ~6-36pt). Caller must also verify
-// NCNotificationListView membership and that frontCell draws above rearCell.
+// Geometry predicate for iOS 17 notification stacks (handles 1st and 2nd rear cards
+// tucked behind a front card, whether sticking out below, flush, or tucked slightly
+// inside the front card's bottom edge, and across scale down to 0.60x width).
+// Caller must also verify NCNotificationListView membership and that frontCell draws above rearCell.
 static inline bool LGStackCoversRear(LGStackRect front, LGStackRect rear) {
     if (!LGValidStackRect(front) || !LGValidStackRect(rear)) return false;
     const double width = fmin(front.width, rear.width);
     const double height = fmin(front.height, rear.height);
     const double deltaX = (rear.x + rear.width * 0.5) - (front.x + front.width * 0.5);
     const double tail = (rear.y + rear.height) - (front.y + front.height);
-    if (fabs(deltaX) > fmax(4.0, width * 0.06) ||
-        rear.width < front.width * 0.72 ||
-        rear.width > front.width * 1.05 ||
-        tail <= 1.0 ||
-        tail > fmin(48.0, height * 0.65)) {
+    const double maxTail = fmax(56.0, (rear.height - front.height) + 48.0);
+    if (fabs(deltaX) > fmax(6.0, width * 0.08) ||
+        rear.width < front.width * 0.60 ||
+        rear.width > front.width * 1.06 ||
+        rear.y < front.y - 16.0 ||
+        tail < -height * 0.75 ||
+        tail > maxTail) {
         return false;
     }
 
     const double horizontal = fmin(front.x + front.width, rear.x + rear.width) - fmax(front.x, rear.x);
     const double vertical = fmin(front.y + front.height, rear.y + rear.height) - fmax(front.y, rear.y);
-    return horizontal >= width * 0.85 && vertical >= height * 0.35;
+    return horizontal >= width * 0.75 && vertical >= height * 0.30;
 }

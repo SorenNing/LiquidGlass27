@@ -153,6 +153,9 @@ typedef struct LGTheseusSurfaceMapping {
     uint64_t cropX, cropY, cropW, cropH;
     uint64_t dstX, dstY;
     bool coversFullDestination;
+    float fullWidthPx, fullHeightPx;
+    float clipOffsetX, clipOffsetY;
+    bool isClipped;
 } LGTheseusSurfaceMapping;
 
 static inline bool LGDockDimensionMatches(uint64_t a, uint64_t b) {
@@ -162,11 +165,12 @@ static inline bool LGDockDimensionMatches(uint64_t a, uint64_t b) {
     return diff <= 128ULL || diff <= limit;
 }
 
-static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRects(
+static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRectsWithOrigin(
     uint64_t srcTexW, uint64_t srcTexH, const LGSurfaceRect * LG_NULLABLE srcRectIn,
     uint64_t dstTexW, uint64_t dstTexH, const LGSurfaceRect * LG_NULLABLE dstRectIn,
+    LGGlassProfile profile, bool hasWorldOrigin, int32_t dstWorldX, int32_t dstWorldY,
     const LGGeometryState * LG_NULLABLE geometry, LGTheseusSurfaceMapping * LG_NULLABLE out) {
-    if (out) *out = (LGTheseusSurfaceMapping){0, 0, 0, false, 0, 0, 0, 0, 0, 0, false};
+    if (out) *out = (LGTheseusSurfaceMapping){0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, false};
     if (!srcTexW || !srcTexH || !dstTexW || !dstTexH ||
         srcTexW > 8192ULL || srcTexH > 8192ULL ||
         dstTexW > 8192ULL || dstTexH > 8192ULL) return LGTheseusSurfaceInvalid;
@@ -203,6 +207,11 @@ static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRects(
 
     float w = (float)dW;
     float h = (float)dH;
+    float fullW = w;
+    float fullH = h;
+    float clipOffX = 0.0f;
+    float clipOffY = 0.0f;
+    bool isClipped = false;
     float scale = 3.0f;
 
     if (geometry && geometry->valid) {
@@ -216,7 +225,7 @@ static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRects(
             geomScale = geometry->screenScale;
         }
 
-        if ((w < 16.0f && gw > 8.0f) || (h < 16.0f && gh > 8.0f))
+        if (w < 2.0f || h < 2.0f)
             return LGTheseusSurfaceNeedsRegion;
         if (!exactMatch && (sW < 2ULL || sH < 2ULL || dW < 2ULL || dH < 2ULL))
             return LGTheseusSurfaceNeedsRegion;
@@ -248,10 +257,48 @@ static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRects(
         float maxAxisScale = fmaxf(sx, sy);
         if (!isfinite(minAxisScale) || !isfinite(maxAxisScale) || maxAxisScale < 0.15f)
             return LGTheseusSurfaceNeedsRegion;
-        if (minAxisScale < 0.15f && (w < 32.0f || h < 32.0f))
-            return LGTheseusSurfaceNeedsRegion;
 
-        scale = fminf(maxAxisScale, geomScale);
+        // Without calibrated screen-space worldOrigin, reject degenerate thin slivers.
+        // With calibrated worldOrigin, allow valid screen-edge clipped slices down to 2px
+        // as long as at least one axis maintains normal geometry scale (or App Library pod).
+        const bool isAppLibraryPod = (profile == LGProfileFolder &&
+                                      gw >= 140.0f && gw <= 220.0f && fabsf(gw - gh) <= 4.0f);
+        const bool singleAxisClip = (minAxisScale < maxAxisScale * 0.96f) && (maxAxisScale >= 0.40f);
+        const bool dualAxisPodClip = hasWorldOrigin && isAppLibraryPod &&
+                                     (w + 2.0f < gw * geomScale || h + 2.0f < gh * geomScale);
+
+        if (!hasWorldOrigin) {
+            if ((w < 16.0f && gw > 8.0f) || (h < 16.0f && gh > 8.0f))
+                return LGTheseusSurfaceNeedsRegion;
+            if (minAxisScale < 0.15f && (w < 32.0f || h < 32.0f))
+                return LGTheseusSurfaceNeedsRegion;
+        } else {
+            if (w < 16.0f && h < 16.0f && gw > 8.0f && gh > 8.0f)
+                return LGTheseusSurfaceNeedsRegion;
+            if (!singleAxisClip && !dualAxisPodClip &&
+                ((w < 16.0f && gw > 8.0f) || (h < 16.0f && gh > 8.0f)))
+                return LGTheseusSurfaceNeedsRegion;
+        }
+
+        scale = dualAxisPodClip ? geomScale : fminf(maxAxisScale, geomScale);
+
+        if (singleAxisClip || dualAxisPodClip) {
+            float expectedW = gw * scale;
+            float expectedH = gh * scale;
+            bool clipX = (w + 2.0f < expectedW);
+            bool clipY = (h + 2.0f < expectedH);
+            if (clipX || clipY) {
+                fullW = clipX ? expectedW : w;
+                fullH = clipY ? expectedH : h;
+                if (clipX) {
+                    clipOffX = (hasWorldOrigin && dstWorldX <= 4) ? fmaxf(fullW - w, 0.0f) : 0.0f;
+                }
+                if (clipY) {
+                    clipOffY = (hasWorldOrigin && dstWorldY <= 4) ? fmaxf(fullH - h, 0.0f) : 0.0f;
+                }
+                isClipped = true;
+            }
+        }
     } else {
         if (!exactMatch && (sW < 2ULL || sH < 2ULL || dW < 2ULL || dH < 2ULL))
             return LGTheseusSurfaceNeedsRegion;
@@ -262,10 +309,20 @@ static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRects(
     if (out) {
         *out = (LGTheseusSurfaceMapping){
             w, h, scale, cropSource, cropX, cropY, cropW, cropH,
-            dstRect.x, dstRect.y, coversFullDestination
+            dstRect.x, dstRect.y, coversFullDestination,
+            fullW, fullH, clipOffX, clipOffY, isClipped
         };
     }
     return LGTheseusSurfaceLocal;
+}
+
+static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRects(
+    uint64_t srcTexW, uint64_t srcTexH, const LGSurfaceRect * LG_NULLABLE srcRectIn,
+    uint64_t dstTexW, uint64_t dstTexH, const LGSurfaceRect * LG_NULLABLE dstRectIn,
+    const LGGeometryState * LG_NULLABLE geometry, LGTheseusSurfaceMapping * LG_NULLABLE out) {
+    return LGTheseusResolveSurfaceRectsWithOrigin(
+        srcTexW, srcTexH, srcRectIn, dstTexW, dstTexH, dstRectIn,
+        LGProfileNotification, false, 0, 0, geometry, out);
 }
 
 static inline LGTheseusSurfaceStatus LGTheseusResolveSurface(

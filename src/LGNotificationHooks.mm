@@ -78,7 +78,7 @@ static Class LNStackListClass = Nil;
 static NSHashTable<UIView *> *LNOwnedMaterials = nil;
 static NSHashTable<LGNotificationPlatterView *> *LNOwnedOverlays = nil;
 static NSHashTable<UIView *> *LNContrastHosts = nil;
-static BOOL LNViewportSyncPending = NO;
+static NSHashTable<UIView *> *LNTrackedStackLists = nil;
 static NSUInteger LNScanGeneration = 0;
 
 // Forward declarations for all static helpers
@@ -91,9 +91,7 @@ static UIView *LNContrastTargetForPlatter(UIView *platter, UIView **outList);
 static void LNApplyContrastForMaterial(UIView *material, UIView *platter);
 static void LNRestoreContrastForMaterial(UIView *material);
 static void LNOnWallpaperLegibilityChanged(void);
-static void LNUpdateViewportCulling(void);
-static void LNScheduleViewportCulling(void);
-static void LNReviveOverlayIfVisible(LGNotificationPlatterView *overlay);
+static void LNRefreshAllTrackedStackLists(void);
 static void LNApplyDepthToEntry(LNStackRegistration *entry, LGNotificationPlatterView *overlay, NSUInteger depth);
 static UIView *LNAncestorWithClass(UIView *view, NSString *name);
 static BOOL LNHasClassInAncestors(UIView *view, NSString *name);
@@ -300,38 +298,14 @@ static void LNOnWallpaperLegibilityChanged(void) {
     }
 }
 
-static void LNUpdateViewportCulling(void) {
-    LNViewportSyncPending = NO;
-    if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled()) || !LNOwnedOverlays) return;
-    for (LGNotificationPlatterView *overlay in LNOwnedOverlays.allObjects) {
-        LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
-        if (!entry) continue; // Only viewport-cull notification list cards, never floating banners or Live Activities.
-        UIWindow *win = overlay.window;
-        if (!win || win.hidden || win.alpha <= 0.01) {
-            overlay.viewportCulled = YES;
-            continue;
+static void LNRefreshAllTrackedStackLists(void) {
+    if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled()) ||
+        !LNTrackedStackLists) return;
+    for (UIView *list in LNTrackedStackLists.allObjects) {
+        LNStackListState *state = objc_getAssociatedObject(list, LNStackListStateKey);
+        if (state && state.cards.count) {
+            LNRefreshStackList(list, state);
         }
-        CGRect rectInWin = [overlay convertRect:overlay.bounds toView:win];
-        CGRect padded = CGRectInset(win.bounds, -120.0, -120.0);
-        BOOL onScreen = !CGRectIsEmpty(rectInWin) && CGRectIntersectsRect(rectInWin, padded);
-        overlay.viewportCulled = !onScreen;
-    }
-}
-
-static void LNScheduleViewportCulling(void) {
-    if (LNViewportSyncPending || !LNOwnedOverlays.count) return;
-    LNViewportSyncPending = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{ LNUpdateViewportCulling(); });
-}
-
-static void LNReviveOverlayIfVisible(LGNotificationPlatterView *overlay) {
-    if (!overlay || !overlay.viewportCulled) return;
-    UIWindow *win = overlay.window;
-    if (!win || win.hidden || win.alpha <= 0.01) return;
-    CGRect rectInWin = [overlay convertRect:overlay.bounds toView:win];
-    CGRect padded = CGRectInset(win.bounds, -120.0, -120.0);
-    if (!CGRectIsEmpty(rectInWin) && CGRectIntersectsRect(rectInWin, padded)) {
-        overlay.viewportCulled = NO;
     }
 }
 
@@ -562,9 +536,10 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
         }
         return;
     }
-    UIWindow *window = list.window;
-    CGRect visibleBounds = window ? CGRectIntersection(list.bounds, [window convertRect:window.bounds toView:list]) : CGRectNull;
-    enum { kMaxVisibleStackCards = 32 };
+    // Evaluate stack geometry in list-local coordinates regardless of window viewport
+    // intersection: resetting rear cards to depth=0 when CoverSheet dismisses/scrolls
+    // offscreen re-enables stacked CABackdropLayers and causes triple-glass whiteout.
+    enum { kMaxVisibleStackCards = 64 };
     LGNotificationPlatterView *__strong visibleOverlays[kMaxVisibleStackCards] = {nil};
     LNStackRegistration *__strong visibleEntries[kMaxVisibleStackCards] = {nil};
     UIView *__strong visibleCells[kMaxVisibleStackCards] = {nil};
@@ -585,14 +560,14 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
             overlay.notificationStackDepth = 0;
             continue;
         }
-        if (!material.hidden || CGRectIsEmpty(visibleBounds) || !LNStackViewVisible(overlay, list)) {
+        if (!material.hidden || !LNStackViewVisible(overlay, list)) {
             LNRestoreRearStackContent(entry);
             overlay.notificationStackDepth = 0;
             continue;
         }
         CGRect frame = [overlay convertRect:overlay.bounds toView:list];
         LGStackRect rect = {frame.origin.x, frame.origin.y, frame.size.width, frame.size.height};
-        if (!LGValidStackRect(rect) || !CGRectIntersectsRect(frame, visibleBounds)) {
+        if (!LGValidStackRect(rect)) {
             LNRestoreRearStackContent(entry);
             overlay.notificationStackDepth = 0;
             continue;
@@ -708,13 +683,14 @@ static void LNTrackStackOverlay(UIView *material, UIView *platter, LGNotificatio
     entry.shortLook = shortLook;
     entry.material = material;
     objc_setAssociatedObject(overlay, LNStackRegistrationKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!LNTrackedStackLists) LNTrackedStackLists = [NSHashTable weakObjectsHashTable];
+    [LNTrackedStackLists addObject:list];
     [state.cards addObject:overlay];
     if (LNReadBoolGetter(list, "isGrouped", NO)) {
         LNScheduleStackRefresh(list);
     } else if (overlay.notificationStackDepth != 0) {
         LNApplyDepthToEntry(entry, overlay, 0);
     }
-    LNScheduleViewportCulling();
 }
 
 static void LNStackListLayout(id self, SEL cmd) {
@@ -733,27 +709,6 @@ static void LNStackListLayout(id self, SEL cmd) {
                     else overlay.notificationStackDepth = 0;
                 }
             }
-        }
-    }
-    if ([list isKindOfClass:UIScrollView.class]) {
-        UIScrollView *sv = (UIScrollView *)list;
-        CGPoint offset = sv.contentOffset;
-        CGSize size = sv.bounds.size;
-        if (!state) {
-            state = [LNStackListState new];
-            state.cards = [NSHashTable weakObjectsHashTable];
-            objc_setAssociatedObject(list, LNStackListStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        BOOL moved = !state.hasViewportSample ||
-                     fabs(offset.y - state.lastViewportOffset.y) >= 24.0 ||
-                     fabs(offset.x - state.lastViewportOffset.x) >= 24.0 ||
-                     fabs(size.width - state.lastViewportSize.width) >= 1.0 ||
-                     fabs(size.height - state.lastViewportSize.height) >= 1.0;
-        if (moved) {
-            state.lastViewportOffset = offset;
-            state.lastViewportSize = size;
-            state.hasViewportSample = YES;
-            LNScheduleViewportCulling();
         }
     }
 }
@@ -885,7 +840,6 @@ static void LNUpdateMaterial(UIView *material) {
                 if (fabs(overlay.glassCornerRadius - radius) > 0.01) overlay.glassCornerRadius = radius;
                 LNSetMaterialBackdropPaused(material, YES);
                 LNApplyContrastForMaterial(material, host);
-                LNReviveOverlayIfVisible(overlay);
                 [overlay lg_refreshGeometry];
                 LNTrackStackOverlay(material, host, overlay);
                 return;
@@ -921,7 +875,6 @@ static void LNUpdateMaterial(UIView *material) {
         fabs(overlay.glassCornerRadius - radius) < 0.01) {
         LNSetMaterialBackdropPaused(material, YES);
         LNApplyContrastForMaterial(material, platterHost);
-        LNReviveOverlayIfVisible(overlay);
         [overlay lg_refreshGeometry];
         LNTrackStackOverlay(material, platterHost, overlay);
         return;
@@ -952,7 +905,6 @@ static void LNUpdateMaterial(UIView *material) {
     if (!material.hidden) material.hidden = YES;
     LNSetMaterialBackdropPaused(material, YES);
     LNApplyContrastForMaterial(material, platterHost);
-    LNReviveOverlayIfVisible(overlay);
     [overlay lg_refreshGeometry];
     LNTrackStackOverlay(material, platterHost, overlay);
     objc_setAssociatedObject(material, LNInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1094,7 +1046,14 @@ static void LNMaterialLayout(id self, SEL cmd) {
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
     UIView *material = (UIView *)self;
     UIView *platter = LNMaterialPlatterHost(material);
-    if (!platter) return;
+    if (!platter) {
+        UIView *parent = material.superview;
+        if (parent) {
+            LGRefreshNotificationActionView(parent);
+            if (parent.superview) LGRefreshNotificationActionView(parent.superview);
+        }
+        return;
+    }
     if (objc_getAssociatedObject(material, LNOverlayKey) || LNIsTargetPlatter(platter))
         LNUpdateMaterial(material);
 }
@@ -1271,6 +1230,8 @@ static void LNScanVisibleWindows(NSUInteger generation) {
             [depths addObject:@(depth + 1)];
         }
     }
+    LGRefreshAllTrackedActionGlass();
+    LNRefreshAllTrackedStackLists();
 }
 
 static void LNScheduleVisibleScans(void) {
@@ -1375,6 +1336,8 @@ void LGNotificationModuleInstall(void) {
         });
         LGRegisterLockCompleteListener(^{
             if (LGBackboardIsReady() && LGNotificationModuleEnabled()) {
+                LGRefreshAllTrackedActionGlass();
+                LNRefreshAllTrackedStackLists();
                 LNScheduleVisibleScans();
             }
         });

@@ -378,7 +378,7 @@ static void LGRenderDiagnostic(LGRenderFailure reason, uint32_t slot, LGRenderSn
             @"commandHasDevice": @(snapshot.commandHasDevice),
             @"commandStatus": @(snapshot.commandStatus)
         }];
-        NSDictionary *report = @{@"version": @"0.1.2", @"engine": @"LiquidGlass27-Unified",
+        NSDictionary *report = @{@"version": @"0.1.3", @"engine": @"LiquidGlass27-Unified",
                                  @"policy": @"skip-frame-retain-replacement", @"events": events};
         NSData *data = [NSJSONSerialization dataWithJSONObject:report options:0 error:nil];
         [data writeToFile:@LG_RENDER_DIAGNOSTIC_PATH options:NSDataWritingAtomic error:nil];
@@ -480,12 +480,16 @@ static void ExecuteRender(const RenderCall &a) {
     } else {
         const ptrdiff_t minTexOff = layout.sourceTextureOffset < layout.destinationTextureOffset
             ? layout.sourceTextureOffset : layout.destinationTextureOffset;
+        int32_t srcWorldX = 0, srcWorldY = 0, dstWorldX = 0, dstWorldY = 0;
         boundsOffset = ResolveSurfaceBoundsPair(a.surface, srcW, srcH,
                                                 destSurface, dstW, dstH,
-                                                minTexOff, &srcRect, &dstRect);
+                                                minTexOff, &srcRect, &dstRect,
+                                                &srcWorldX, &srcWorldY, &dstWorldX, &dstWorldY);
         LGTheseusSurfaceMapping surfaceMapping{};
-        LGTheseusSurfaceStatus surfaceStatus = LGTheseusResolveSurfaceRects(
-            srcW, srcH, &srcRect, dstW, dstH, &dstRect, &geometry, &surfaceMapping);
+        LGTheseusSurfaceStatus surfaceStatus = LGTheseusResolveSurfaceRectsWithOrigin(
+            srcW, srcH, &srcRect, dstW, dstH, &dstRect,
+            route.profile, boundsOffset >= 0, dstWorldX, dstWorldY,
+            &geometry, &surfaceMapping);
         if (surfaceStatus != LGTheseusSurfaceLocal) {
             fail(surfaceStatus == LGTheseusSurfaceInvalid ? LGDimensionMismatch : LGRegionUnavailable);
             return;

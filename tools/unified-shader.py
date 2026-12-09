@@ -518,7 +518,12 @@ FRAG_ENTRY_AFTER = '''    constexpr sampler textureSampler(
                                  back, back, mergeShapes, 0, 1.0, needNormal, ng);
     }
 
-    float2 pixelPos = in.texCoord * params.viewSize;'''
+    float2 lgClipSize = (params.lens26Blue1.z > 0.5) ? params.lens26Blue1.zw : params.viewSize;
+    float2 lgClipOff  = (params.lens26Blue1.z > 0.5) ? params.lens26Blue1.xy : float2(0.0);
+    float2 pixelPos = lgClipOff + in.texCoord * lgClipSize;'''
+
+TO_UV_BEFORE = '            float2 toUV = params.stretchScale / max(params.viewSize, float2(1.0));'
+TO_UV_AFTER  = '            float2 toUV = params.stretchScale / max(lgClipSize, float2(1.0));'
 
 TAPS_BEFORE = '                int taps = (splitPx > 0.05) ? LENS_SPECTRUM_TAPS : 1;'
 TAPS_AFTER = '                int taps = (splitPx > 0.05) ? ((LG_PROFILE_NOTIF && params.glassRim.x > 0.0) ? 5 : LENS_SPECTRUM_TAPS) : 1;'
@@ -639,6 +644,7 @@ PATCHES = (
     (FRAME_DIST_BEFORE, FRAME_DIST_AFTER, 1),
     (RIM_COMP_BEFORE, UNIFIED_HELPERS + RIM_COMP_AFTER, 1),
     (FRAG_ENTRY_BEFORE, FRAG_ENTRY_AFTER, 1),
+    (TO_UV_BEFORE, TO_UV_AFTER, 1),
     (TAPS_BEFORE, TAPS_AFTER, 1),
     (CHAIN_NORMALS_BEFORE, CHAIN_NORMALS_AFTER, 1),
     (FROST_LOOP_BEFORE, FROST_LOOP_AFTER, 1),

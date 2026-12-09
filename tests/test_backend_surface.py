@@ -79,13 +79,21 @@ int main(void) {
         assert(LGDockRenderDark(false, false, true) == true);
     }
 
-    // 5. Stack geometry
+    // 5. Stack geometry (normal, flush, tucked, taller rear card, separate non-overlapping)
     {
-        LGStackRect front = {16, 100, 360, 84};
-        LGStackRect rear1 = {28, 110, 336, 84};
-        LGStackRect next  = {16, 200, 360, 84};
-        assert(LGStackCoversRear(front, rear1));
-        assert(!LGStackCoversRear(front, next));
+        LGStackRect front = {16, 100, 360, 80};
+        LGStackRect rearNormal = {28, 110, 336, 80};
+        LGStackRect rearFlush  = {28, 100, 336, 80};
+        LGStackRect rearTucked = {36, 104, 320, 68};
+        LGStackRect rearTall   = {28, 108, 336, 139};
+        LGStackRect nextCard   = {16, 192, 360, 80};
+        LGStackRect aboveCard  = {16, 10, 360, 80};
+        assert(LGStackCoversRear(front, rearNormal));
+        assert(LGStackCoversRear(front, rearFlush));
+        assert(LGStackCoversRear(front, rearTucked));
+        assert(LGStackCoversRear(front, rearTall));
+        assert(!LGStackCoversRear(front, nextCard));
+        assert(!LGStackCoversRear(front, aboveCard));
     }
 
     // 6. Unified 16384-slot lock-free RouteTable across all 4104 atoms (Notif + Folder + Dock)
@@ -143,6 +151,60 @@ int main(void) {
         assert(m.cropSource && !m.coversFullDestination && m.cropW == 192 && m.cropH == 192);
         // Fullscreen framebuffer must STILL be hard-rejected even with small sub-rects
         assert(LGTheseusResolveSurfaceRects(1290, 2796, &sfSrc, 1290, 2796, &sfDst, &folderGeom, &m) == LGTheseusSurfaceNeedsRegion);
+
+        // 0.1.3 Screen-clip-aware full-geometry mapping tests:
+        // (a) App Library pod (170x170 @3x -> 510x510) clipped at RIGHT edge (387x510, dstWorldX=903)
+        LGGeometryState podGeom = LGUnpackGeometryState(LGPackGeometryState(170.0f, 170.0f, 23.0f, 3.0f, true, false));
+        LGSurfaceRect podRight = {0, 0, 387, 510};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(512, 512, &podRight, 512, 512, &podRight,
+               LGProfileFolder, true, 903, 600, &podGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.fullWidthPx - 510.0f) < 1.0f && fabsf(m.fullHeightPx - 510.0f) < 1.0f);
+        assert(fabsf(m.clipOffsetX) < 0.5f && fabsf(m.clipOffsetY) < 0.5f);
+
+        // (b) App Library pod clipped at BOTTOM edge (510x210, dstWorldY=2586) and thin 2px edge (510x2)
+        LGSurfaceRect podBottom = {0, 0, 510, 210};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(510, 210, &podBottom, 510, 210, &podBottom,
+               LGProfileFolder, true, 60, 2586, &podGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.fullWidthPx - 510.0f) < 1.0f && fabsf(m.fullHeightPx - 510.0f) < 1.0f);
+        assert(fabsf(m.clipOffsetY) < 0.5f);
+        LGSurfaceRect podThinBottom = {0, 0, 510, 2};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(510, 2, &podThinBottom, 510, 2, &podThinBottom,
+               LGProfileFolder, true, 60, 2794, &podGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.fullHeightPx - 510.0f) < 1.0f && fabsf(m.clipOffsetY) < 0.5f);
+
+        // (c) App Library pod clipped at BOTH BOTTOM & RIGHT (240x310, dstWorldX=1050, dstWorldY=2486)
+        LGSurfaceRect podCorner = {0, 0, 240, 310};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(256, 320, &podCorner, 256, 320, &podCorner,
+               LGProfileFolder, true, 1050, 2486, &podGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.fullWidthPx - 510.0f) < 1.0f && fabsf(m.fullHeightPx - 510.0f) < 1.0f);
+        assert(fabsf(m.clipOffsetX) < 0.5f && fabsf(m.clipOffsetY) < 0.5f);
+
+        // (d) App Library pod clipped at TOP edge (510x120, dstWorldY=0) -> clipOffsetY = 390
+        LGSurfaceRect podTop = {0, 0, 510, 120};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(510, 120, &podTop, 510, 120, &podTop,
+               LGProfileFolder, true, 60, 0, &podGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.fullHeightPx - 510.0f) < 1.0f && fabsf(m.clipOffsetY - 390.0f) < 1.0f);
+
+        // (e) Small folder (64x64 @3x -> 192x192) clipped at LEFT edge (18x192, dstWorldX=0) -> clipOffsetX = 174
+        LGSurfaceRect sfLeft = {0, 0, 18, 192};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(64, 192, &sfLeft, 64, 192, &sfLeft,
+               LGProfileFolder, true, 0, 400, &folderGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.fullWidthPx - 192.0f) < 1.0f && fabsf(m.clipOffsetX - 174.0f) < 1.0f);
+
+        // (f) Notification card (402x94.6875, 0.485x backdrop -> 585x138) clipped at bottom (585x8, dstWorldY=2788)
+        LGGeometryState nCard = LGUnpackGeometryState(LGPackGeometryState(402.0f, 94.6875f, 23.5f, 3.0f, false, false));
+        LGSurfaceRect nClip = {0, 0, 585, 8};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(585, 8, &nClip, 585, 8, &nClip,
+               LGProfileNotification, true, 14, 2788, &nCard, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.fullWidthPx - 585.0f) < 1.0f && fabsf(m.fullHeightPx - 137.8f) < 1.5f);
+        assert(fabsf(m.clipOffsetY) < 0.5f);
+
+        // (g) Lockscreen quick-action button (50x50 -> 75x75) clipped at top (75x10, dstWorldY=0) -> clipOffsetY = 65
+        LGGeometryState qBtn = LGUnpackGeometryState(LGPackGeometryState(50.0f, 50.0f, 25.0f, 3.0f, true, true));
+        LGSurfaceRect qClip = {0, 0, 75, 10};
+        assert(LGTheseusResolveSurfaceRectsWithOrigin(75, 10, &qClip, 75, 10, &qClip,
+               LGProfileNotification, true, 1000, 0, &qBtn, &m) == LGTheseusSurfaceLocal);
+        assert(m.isClipped && fabsf(m.fullHeightPx - 75.0f) < 1.0f && fabsf(m.clipOffsetY - 65.0f) < 1.0f);
 
         // Dock dimension matcher
         assert(LGDockDimensionMatches(1074, 1074));

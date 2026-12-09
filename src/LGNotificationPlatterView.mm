@@ -480,9 +480,9 @@ void LGNotificationReloadAllPlatterPrefs(void) {
 }
 
 - (void)setViewportCulled:(BOOL)viewportCulled {
-    if (_viewportCulled == viewportCulled) return;
+    // QuartzCore natively skips offscreen/hidden CABackdropLayers with zero GPU cost;
+    // tearing down and recreating CAFilters on scroll causes flicker and scroll stutter.
     _viewportCulled = viewportCulled;
-    [self lg_refreshGeometry];
 }
 
 - (void)lg_setRearStackCutoutRect:(CGRect)cutoutRect cornerRadius:(CGFloat)cornerRadius {
@@ -608,7 +608,7 @@ void LGNotificationReloadAllPlatterPrefs(void) {
 - (void)setHidden:(BOOL)hidden {
     BOOL changed = (self.hidden != hidden);
     [super setHidden:hidden];
-    if (changed) {
+    if (changed && !hidden) {
         [self lg_refreshGeometry];
     }
 }
@@ -616,7 +616,7 @@ void LGNotificationReloadAllPlatterPrefs(void) {
 - (void)setAlpha:(CGFloat)alpha {
     BOOL wasVisible = (self.alpha > 0.01);
     [super setAlpha:alpha];
-    if (wasVisible != (alpha > 0.01)) {
+    if (!wasVisible && alpha > 0.01) {
         [self lg_refreshGeometry];
     }
 }
@@ -687,8 +687,11 @@ void LGNotificationReloadAllPlatterPrefs(void) {
     CGFloat w = CGRectGetWidth(bounds);
     CGFloat h = CGRectGetHeight(bounds);
     UIWindow *win = self.window;
-    if (!ready || !LGNotificationModuleEnabled() || !win || win.hidden || win.alpha <= 0.01 ||
-        self.hidden || self.alpha <= 0.01 || _viewportCulled ||
+    // Never deactivate when CoverSheet window or view is temporarily hidden/faded:
+    // QuartzCore natively skips hidden windows/layers with zero GPU cost, whereas
+    // tearing down filters leaves lockscreen camera/notifications permanently blank
+    // when CoverSheet reappears without re-running layoutSubviews.
+    if (!ready || !LGNotificationModuleEnabled() || !win ||
         !isfinite(w) || !isfinite(h) || w <= 2.0 || h <= 2.0) {
         [self lg_deactivate];
         return;

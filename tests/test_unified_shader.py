@@ -30,6 +30,8 @@ def main():
         assert 'lgFolderFrostSample' in text
         assert 'lgNotifPlatterShadeAlpha' in text
         assert 'lgHalfResBackdropClamped' in text
+        assert 'float2 lgClipSize = (params.lens26Blue1.z > 0.5)' in text
+        assert 'float2 toUV = params.stretchScale / max(lgClipSize, float2(1.0));' in text
         assert 'lnApplyAdaptiveLegibilityVeil' not in text
         assert '0.48f' in text
         assert '0.8f' in text

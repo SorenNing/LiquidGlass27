@@ -37,6 +37,7 @@ static NSHashTable<LGNotificationPlatterView *> *LNOwnedActionOverlays = nil;
 
 static IMP LNQuickOriginalSelected = NULL;
 static IMP LNQuickOriginalHighlighted = NULL;
+static IMP LNQuickOriginalEnabled = NULL;
 
 // Forward declarations for all static helpers
 static BOOL LNActionIsClass(UIView *view, const char *name);
@@ -61,6 +62,7 @@ static void LNActionAfterMove(UIView *control);
 static void LNActionInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original);
 static void LNQuickSetSelected(id self, SEL cmd, BOOL value);
 static void LNQuickSetHighlighted(id self, SEL cmd, BOOL value);
+static void LNQuickSetEnabled(id self, SEL cmd, BOOL value);
 static void LNQuickInstallStateMethod(Class cls, SEL selector, IMP replacement, IMP *original);
 static void LNActionInstallAvailable(unsigned retries);
 
@@ -499,6 +501,11 @@ static void LNQuickSetHighlighted(id self, SEL cmd, BOOL value) {
     LNUpdateActionGlass(self);
 }
 
+static void LNQuickSetEnabled(id self, SEL cmd, BOOL value) {
+    if (LNQuickOriginalEnabled) ((void (*)(id, SEL, BOOL))LNQuickOriginalEnabled)(self, cmd, value);
+    LNUpdateActionGlass(self);
+}
+
 static void LNQuickInstallStateMethod(Class cls, SEL selector, IMP replacement, IMP *original) {
     if (*original) return;
     Method method = class_getInstanceMethod(cls, selector);
@@ -537,6 +544,7 @@ static void LNActionInstallAvailable(unsigned retries) {
         if (strcmp(hooks[i].name, "CSQuickActionsButton") == 0) {
             LNQuickInstallStateMethod(cls, @selector(setSelected:), (IMP)LNQuickSetSelected, &LNQuickOriginalSelected);
             LNQuickInstallStateMethod(cls, @selector(setHighlighted:), (IMP)LNQuickSetHighlighted, &LNQuickOriginalHighlighted);
+            LNQuickInstallStateMethod(cls, @selector(setEnabled:), (IMP)LNQuickSetEnabled, &LNQuickOriginalEnabled);
         }
     }
     if (missing && retries) {
@@ -569,6 +577,14 @@ void LGRefreshNotificationActionView(UIView *control) {
         LNActionIsClass(control, "NCToggleControl") ||
         LNActionIsClass(control, "NCClickInteractionPresentedControl") ||
         LNActionIsClass(control, "CSQuickActionsButton")) LNUpdateActionGlass(control);
+}
+
+void LGRefreshAllTrackedActionGlass(void) {
+    if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
+    for (LNActionGlassState *state in LNOwnedActionStates.allObjects) {
+        UIView *control = state.control;
+        if (control) LNUpdateActionGlass(control);
+    }
 }
 
 void LGInstallNotificationActionGlassHooks(void) {

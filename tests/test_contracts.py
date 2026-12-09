@@ -15,7 +15,7 @@ def main():
     ctrl = dict(line.split(': ', 1) for line in (P / 'control').read_text().splitlines() if ': ' in line)
     assert ctrl['Package'] == 'com.ning.liquidglass27'
     assert ctrl['Name'] == 'LiquidGlass 27'
-    assert ctrl['Version'] == '0.1.2'
+    assert ctrl['Version'] == '0.1.3'
     assert ctrl['Author'] == 'Ning' and ctrl['Maintainer'] == 'Ning'
     conflicts = {c.strip() for c in ctrl['Conflicts'].split(',')}
     for old in ('com.ning.liquidnotification', 'com.ning.notificationplatterglass',
@@ -24,7 +24,7 @@ def main():
 
     cfg = json.loads((P / 'packaging/config.json').read_text())
     assert cfg['package'] == 'com.ning.liquidglass27'
-    assert cfg['version'] == '0.1.2'
+    assert cfg['version'] == '0.1.3'
     assert cfg['author'] == 'Ning' and cfg['maintainer'] == 'Ning'
 
     # Filter plists
@@ -42,7 +42,7 @@ def main():
     assert {s['key'] for s in switches} == {'enableNotification', 'enableFolder', 'enableDock'}
     assert len(sliders) == 17, f'Expected 17 sliders, got {len(sliders)}'
     info_plist = plistlib.loads((P / 'prefs/Resources/Info.plist').read_bytes())
-    assert info_plist['CFBundleShortVersionString'] == '0.1.2'
+    assert info_plist['CFBundleShortVersionString'] == '0.1.3'
     assert info_plist['NSPrincipalClass'] == 'LGPrefsController'
     prefs_mm = (P / 'prefs/LGPrefsController.mm').read_text()
     assert 'NSMutableArray *_specifiers' not in prefs_mm
@@ -59,9 +59,10 @@ def main():
                            if 'LGInstallBackdropSetter' in f.read_text()]
     assert backdrop_hook_files == ['LGCommon.mm'], f'Duplicate CABackdropLayer hooks: {backdrop_hook_files}'
 
-    # Notification 0.1.5 stack, EvenOdd cutout & visibility-restore guards
+    # Notification 0.1.5 + 0.1.3 stack, EvenOdd cutout & visibility-restore guards
     nh = (P / 'src/LGNotificationHooks.mm').read_text()
     npv = (P / 'src/LGNotificationPlatterView.mm').read_text()
+    nag = (P / 'src/LGNotificationActionGlass.mm').read_text()
     for banned in ('LNNativeStackDepthKey', 'LNDimmingStackDepthKey', 'hasNativeStack'):
         assert banned not in nh, f'Regression: banned stack heuristic {banned} found'
     assert 'lg_setRearStackCutoutRect:' in nh and 'lg_setRearStackCutoutRect:' in npv
@@ -69,6 +70,11 @@ def main():
     assert '_visualStylingProviderForRecipe:category:andUserInterfaceStyle:' in npv
     assert '- (void)setHidden:(BOOL)hidden' in npv, 'Missing setHidden: visibility restore in NotificationPlatterView'
     assert '- (void)setAlpha:(CGFloat)alpha' in npv, 'Missing setAlpha: visibility restore in NotificationPlatterView'
+    assert 'win.hidden || win.alpha <= 0.01' not in npv, 'Regression: deactivating on win.hidden kills lockscreen camera/notifications'
+    assert 'CGRectIntersectsRect(frame, visibleBounds)' not in nh, 'Regression: offscreen stack reset causes triple-glass whiteout'
+    assert 'LNUpdateViewportCulling' not in nh, 'Regression: per-scroll viewport culling causes flicker/stutter'
+    assert 'LGRefreshAllTrackedActionGlass' in nag and 'LGRefreshAllTrackedActionGlass' in nh
+    assert '@selector(setEnabled:)' in nag, 'Missing setEnabled: hook on CSQuickActionsButton'
 
     # Folder 0.1.16 guards
     fm = (P / 'src/LGFolderModule.mm').read_text()
@@ -106,6 +112,9 @@ def main():
     assert 'kMaxPoolTextures = 48;' in rend
     assert 'if (gTexturePool->size() < kMaxPoolTextures)' in rend
     assert 'gCachedPackedGeometry' in bbr, 'Backboard slot geometry cache must be lock-free atomic'
+    assert 'LGTheseusResolveSurfaceRectsWithOrigin' in bbr, 'Backboard must pass calibrated worldOrigin for screen-clip mapping'
+    assert 'params.lens26Blue1' in rend, 'Renderer must upload screen-clip offset & clipped size to shader'
+    assert 'gReusableBlurPassDesc' in rend and 'gReusableFinalPassDesc' in rend, 'Renderer must reuse MTLRenderPassDescriptor'
 
     spec = importlib.util.spec_from_file_location('unified_shader', P / 'tools/unified-shader.py')
     us = importlib.util.module_from_spec(spec)
@@ -126,7 +135,7 @@ def main():
     assert 'push:' not in wf and 'pull_request:' not in wf
     assert 'macos-15-intel' in wf
 
-    print('CONTRACTS OK: LiquidGlass 27 0.1.2 unified single-engine invariants verified')
+    print('CONTRACTS OK: LiquidGlass 27 0.1.3 unified single-engine invariants verified')
 
 
 if __name__ == '__main__':

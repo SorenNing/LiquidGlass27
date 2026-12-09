@@ -25,6 +25,8 @@ static id<MTLBuffer> gQuadBuffer = nil;
 static id<MTLBuffer> gZeroMergeBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
 static MTLRenderPassDescriptor *gReusableDockPassDesc = nil;
+static MTLRenderPassDescriptor *gReusableBlurPassDesc = nil;
+static MTLRenderPassDescriptor *gReusableFinalPassDesc = nil;
 static NSMutableDictionary<NSString *, id> *gPipelinesByFormat = nil;
 
 struct PipelineSet {
@@ -121,6 +123,8 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
     gReusableDockPassDesc = nil;
+    gReusableBlurPassDesc = nil;
+    gReusableFinalPassDesc = nil;
     gPipelinesByFormat = [NSMutableDictionary dictionary];
     gUniformCache.clear();
     ClearDockUniformBuffersLocked();
@@ -462,11 +466,24 @@ static bool EncodeSubrectBlurPass(id<MTLCommandBuffer> commandBuffer,
                                   id<MTLBuffer> tapsBuffer,
                                   int32_t pairCount) {
     if (!srcTex || !dstTex || !outW || !outH) return false;
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    MTLRenderPassDescriptor *pass = nil;
+    {
+        ScopedUnfairLock guard(&gRenderLock);
+        pass = gReusableBlurPassDesc;
+        gReusableBlurPassDesc = nil;
+    }
+    if (!pass) {
+        pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    }
     pass.colorAttachments[0].texture = dstTex;
-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+    pass.colorAttachments[0].texture = nil;
+    {
+        ScopedUnfairLock guard(&gRenderLock);
+        if (!gReusableBlurPassDesc) gReusableBlurPassDesc = pass;
+    }
     if (!enc) return false;
 
     MTLViewport vp = { 0.0, 0.0, (double)outW, (double)outH, 0.0, 1.0 };
@@ -836,15 +853,17 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
 
     const LGTheseusSurfaceMapping &mapping = *mappingPtr;
     const float vpW = mapping.widthPx, vpH = mapping.heightPx;
+    const float fullW = (mapping.isClipped && mapping.fullWidthPx >= vpW) ? mapping.fullWidthPx : vpW;
+    const float fullH = (mapping.isClipped && mapping.fullHeightPx >= vpH) ? mapping.fullHeightPx : vpH;
     const float pixelsPerPoint = mapping.pixelsPerPoint;
-    const float shortSidePt = fminf(vpW, vpH) / pixelsPerPoint;
+    const float shortSidePt = fminf(fullW, fullH) / pixelsPerPoint;
     float radiusPt = shortSidePt * 0.35f;
     bool continuousCapsule = false;
     if (geometry && geometry->valid) {
         radiusPt = geometry->cornerRadiusPt;
         continuousCapsule = geometry->continuousCapsule;
         float geomShortPt = fminf(geometry->widthPt, geometry->heightPt);
-        if (geomShortPt >= 1.0f && shortSidePt > geomShortPt) {
+        if (!mapping.isClipped && geomShortPt >= 1.0f && shortSidePt > geomShortPt) {
             float zoomFactor = shortSidePt / geomShortPt;
             radiusPt = fminf(geometry->cornerRadiusPt * zoomFactor, fminf(38.0f, shortSidePt * 0.5f));
         }
@@ -854,6 +873,7 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
     const NSUInteger cropY = (NSUInteger)mapping.cropY;
     const NSUInteger cropW = (NSUInteger)mapping.cropW;
     const NSUInteger cropH = (NSUInteger)mapping.cropH;
+    const bool tinyClipSliver = (cropW < 6u || cropH < 6u);
 
     const NSUInteger blurW = (profile == LGProfileFolder)
         ? ((cropW + 1) / 2)
@@ -899,10 +919,10 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
         if (!quadBuffer || !zeroMergeBuffer || !clearTex) return NO;
         if (!EnsurePipelinesLocked(device, library, scratchFormat, destFormat, &pipes)) return NO;
 
-        LGRenderUniformKey uKey{profile, vpW, vpH, radiusPt, pixelsPerPoint, blurPixelsPerPoint,
+        LGRenderUniformKey uKey{profile, fullW, fullH, radiusPt, pixelsPerPoint, blurPixelsPerPoint,
                                 isDark, continuousCapsule, activePrefs};
         uniforms = gUniformCache.get(uKey, BuildRenderUniformSet);
-        needsBlur = (profile == LGProfileFolder) ? true : (uniforms.coarseRadius > 0);
+        needsBlur = !tinyClipSliver && ((profile == LGProfileFolder) ? true : (uniforms.coarseRadius > 0));
 
         if (needsBlur) {
             if (profile == LGProfileFolder) {
@@ -1057,14 +1077,30 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
     params.flexBigGreen = srcBounds;
     params.lens26Red0 = blurRect;
     params.lens26Green0 = blurBounds;
+    params.lens26Blue1 = mapping.isClipped
+        ? simd_make_float4(mapping.clipOffsetX, mapping.clipOffsetY, vpW, vpH)
+        : simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    MTLRenderPassDescriptor *finalPass = [MTLRenderPassDescriptor renderPassDescriptor];
+    MTLRenderPassDescriptor *finalPass = nil;
+    {
+        ScopedUnfairLock guard(&gRenderLock);
+        finalPass = gReusableFinalPassDesc;
+        gReusableFinalPassDesc = nil;
+    }
+    if (!finalPass) {
+        finalPass = [MTLRenderPassDescriptor renderPassDescriptor];
+        finalPass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    }
     finalPass.colorAttachments[0].texture = destinationTexture;
     // NEVER clear destinationTexture for Folder or Notification (zero black corner artifacts).
     finalPass.colorAttachments[0].loadAction = mapping.coversFullDestination ? MTLLoadActionDontCare : MTLLoadActionLoad;
-    finalPass.colorAttachments[0].storeAction = MTLStoreActionStore;
 
     id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:finalPass];
+    finalPass.colorAttachments[0].texture = nil;
+    {
+        ScopedUnfairLock guard(&gRenderLock);
+        if (!gReusableFinalPassDesc) gReusableFinalPassDesc = finalPass;
+    }
     if (!enc) return NO;
 
     MTLViewport viewport = { (double)mapping.dstX, (double)mapping.dstY, (double)vpW, (double)vpH, 0.0, 1.0 };
@@ -1192,6 +1228,8 @@ void LGTheseusRendererShutdown(void) {
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
     gReusableDockPassDesc = nil;
+    gReusableBlurPassDesc = nil;
+    gReusableFinalPassDesc = nil;
     gPipelinesByFormat = nil;
     gUniformCache.clear();
     ClearDockUniformBuffersLocked();
