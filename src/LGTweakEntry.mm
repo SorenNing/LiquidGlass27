@@ -19,12 +19,20 @@ __attribute__((constructor)) static void LGTweakEntryInit(void) {
             static dispatch_once_t once;
             dispatch_once(&once, ^{
                 LGCommonStartRuntime();
+                // Install hooks synchronously on main thread (matching standalone Folder 27 0.1.16)
+                // so SBHLibraryCategoryPodBackgroundView +layerClass swaps before App Library instantiation.
+                if (NSThread.isMainThread) {
+                    LGNotificationModuleInstall();
+                    LGFolderModuleInstall();
+                    LGDockModuleInstall();
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     LGNotificationModuleInstall();
                     LGFolderModuleInstall();
                     LGDockModuleInstall();
                     LGFolderModuleScanExistingWindows();
                     LGDockModuleScanExistingWindows();
+                    LGNotificationModuleRefreshAll();
                 });
                 [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification
                     object:nil
@@ -32,6 +40,14 @@ __attribute__((constructor)) static void LGTweakEntryInit(void) {
                     usingBlock:^(__unused NSNotification *note) {
                         LGFolderModuleScanExistingWindows();
                         LGDockModuleScanExistingWindows();
+                        LGNotificationModuleRefreshAll();
+                    }];
+                [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                    object:nil
+                    queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *note) {
+                        LGFolderModuleRefreshAll();
+                        LGDockModuleRefreshAll();
                         LGNotificationModuleRefreshAll();
                     }];
             });

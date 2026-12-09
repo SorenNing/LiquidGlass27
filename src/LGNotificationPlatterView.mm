@@ -605,6 +605,22 @@ void LGNotificationReloadAllPlatterPrefs(void) {
     [self lg_updateRearStackMaskWithBounds:bounds];
 }
 
+- (void)setHidden:(BOOL)hidden {
+    BOOL changed = (self.hidden != hidden);
+    [super setHidden:hidden];
+    if (changed) {
+        [self lg_refreshGeometry];
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    BOOL wasVisible = (self.alpha > 0.01);
+    [super setAlpha:alpha];
+    if (wasVisible != (alpha > 0.01)) {
+        [self lg_refreshGeometry];
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     [self lg_refreshGeometry];

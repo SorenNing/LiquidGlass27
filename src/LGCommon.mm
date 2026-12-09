@@ -1,6 +1,7 @@
 #import "LGCommon.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/message.h>
+#import <os/lock.h>
 #import <dlfcn.h>
 #import <notify.h>
 #include <stdio.h>
@@ -252,8 +253,11 @@ void LGCommonStartRuntime(void) {
     });
 }
 
+static os_unfair_lock gLGSlotPublishLock = OS_UNFAIR_LOCK_INIT;
+
 void LGPublishGeometrySlot(uint32_t slot, uint64_t packed) {
     if (slot >= LG_MAX_SLOTS) return;
+    os_unfair_lock_lock(&gLGSlotPublishLock);
     if (!gLGSlotTokensInit) {
         for (uint32_t i = 0; i < LG_MAX_SLOTS; ++i) {
             gLGSlotTokens[i] = -1;
@@ -261,7 +265,10 @@ void LGPublishGeometrySlot(uint32_t slot, uint64_t packed) {
         }
         gLGSlotTokensInit = YES;
     }
-    if (gLGSlotTokens[slot] >= 0 && gLGSlotPacked[slot] == packed) return;
+    if (gLGSlotTokens[slot] >= 0 && gLGSlotPacked[slot] == packed) {
+        os_unfair_lock_unlock(&gLGSlotPublishLock);
+        return;
+    }
     if (gLGSlotTokens[slot] < 0) {
         char name[128];
         snprintf(name, sizeof(name), LG_STATE_SLOT_PREFIX "%u", slot);
@@ -277,6 +284,7 @@ void LGPublishGeometrySlot(uint32_t slot, uint64_t packed) {
         notify_post(name);
         gLGSlotPacked[slot] = packed;
     }
+    os_unfair_lock_unlock(&gLGSlotPublishLock);
 }
 
 void LGAttachBackdropLock(CALayer *layer, LGBackdropLock *lock) {

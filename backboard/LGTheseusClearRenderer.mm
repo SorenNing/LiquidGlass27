@@ -89,7 +89,7 @@ static MTLPixelFormat gLastScratchFormat = MTLPixelFormatInvalid;
 static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
 static uint64_t gPoolFrameSeq = 0;
 static uint64_t gCmdScratchSeq = 0;
-static constexpr size_t kMaxPoolTextures = 16;
+static constexpr size_t kMaxPoolTextures = 48;
 static constexpr size_t kMaxActiveCmdEntries = 32;
 
 struct ScopedUnfairLock {
@@ -360,7 +360,9 @@ static id<MTLTexture> CheckoutBucketedScratchLocked(id<MTLDevice> device,
     desc.storageMode = MTLStorageModePrivate;
     id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
     if (!tex) return nil;
-    gTexturePool->push_back({bw, bh, format, true, gPoolFrameSeq, tex});
+    if (gTexturePool->size() < kMaxPoolTextures) {
+        gTexturePool->push_back({bw, bh, format, true, gPoolFrameSeq, tex});
+    }
     return tex;
 }
 

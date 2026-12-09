@@ -15,10 +15,10 @@ namespace {
 static LGBackboardRenderBindings gBindings{};
 static bool gConfigured = false;
 static os_unfair_lock gNotifyLock = OS_UNFAIR_LOCK_INIT;
-static int gStateTokens[LG_MAX_SLOTS] = {};
-static bool gStateRegistered[LG_MAX_SLOTS] = {};
-static bool gHasCachedGeometry[LG_MAX_SLOTS] = {};
-static LGGeometryState gCachedGeometry[LG_MAX_SLOTS] = {};
+static std::atomic<int> gStateTokens[LG_MAX_SLOTS]{};
+static std::atomic<bool> gStateRegistered[LG_MAX_SLOTS]{};
+static std::atomic<bool> gHasCachedGeometry[LG_MAX_SLOTS]{};
+static std::atomic<uint64_t> gCachedPackedGeometry[LG_MAX_SLOTS]{};
 static int gPrefsToken = -1;
 static bool gPrefsRegistered = false;
 static bool gHasCachedPrefs = false;
@@ -219,37 +219,42 @@ static LGGlassPrefs ReadCurrentPrefs(void) {
 static LGGeometryState ReadSlotGeometry(uint32_t slot) {
     LGGeometryState empty{};
     if (slot >= LG_MAX_SLOTS) return empty;
-    os_unfair_lock_lock(&gNotifyLock);
-    if (!gStateRegistered[slot]) {
-        char name[128];
-        snprintf(name, sizeof(name), LG_STATE_SLOT_PREFIX "%u", slot);
-        int token = -1;
-        if (notify_register_check(name, &token) == NOTIFY_STATUS_OK) {
-            gStateTokens[slot] = token;
-            gStateRegistered[slot] = true;
+    int token = -1;
+    if (gStateRegistered[slot].load(std::memory_order_acquire)) {
+        token = gStateTokens[slot].load(std::memory_order_relaxed);
+    } else {
+        os_unfair_lock_lock(&gNotifyLock);
+        if (!gStateRegistered[slot].load(std::memory_order_relaxed)) {
+            char name[128];
+            snprintf(name, sizeof(name), LG_STATE_SLOT_PREFIX "%u", slot);
+            int reg = -1;
+            if (notify_register_check(name, &reg) == NOTIFY_STATUS_OK && reg >= 0) {
+                gStateTokens[slot].store(reg, std::memory_order_relaxed);
+                gStateRegistered[slot].store(true, std::memory_order_release);
+                token = reg;
+            }
+        } else {
+            token = gStateTokens[slot].load(std::memory_order_relaxed);
         }
-    }
-    int token = gStateRegistered[slot] ? gStateTokens[slot] : -1;
-    if (token < 0) { os_unfair_lock_unlock(&gNotifyLock); return empty; }
-    int changed = 0;
-    if (gHasCachedGeometry[slot] &&
-        notify_check(token, &changed) == NOTIFY_STATUS_OK && changed == 0) {
-        LGGeometryState cached = gCachedGeometry[slot];
         os_unfair_lock_unlock(&gNotifyLock);
-        return cached;
+    }
+    if (token < 0) return empty;
+    int changed = 0;
+    if (gHasCachedGeometry[slot].load(std::memory_order_acquire) &&
+        notify_check(token, &changed) == NOTIFY_STATUS_OK && changed == 0) {
+        return LGUnpackGeometryState(gCachedPackedGeometry[slot].load(std::memory_order_relaxed));
     }
     uint64_t packed = 0;
     bool ok = notify_get_state(token, &packed) == NOTIFY_STATUS_OK;
-    if (!ok && gHasCachedGeometry[slot]) {
-        LGGeometryState cached = gCachedGeometry[slot];
-        os_unfair_lock_unlock(&gNotifyLock);
-        return cached;
+    if (!ok && gHasCachedGeometry[slot].load(std::memory_order_acquire)) {
+        return LGUnpackGeometryState(gCachedPackedGeometry[slot].load(std::memory_order_relaxed));
     }
-    LGGeometryState decoded = ok ? LGUnpackGeometryState(packed) : empty;
-    gCachedGeometry[slot] = decoded;
-    gHasCachedGeometry[slot] = ok;
-    os_unfair_lock_unlock(&gNotifyLock);
-    return decoded;
+    if (ok) {
+        gCachedPackedGeometry[slot].store(packed, std::memory_order_relaxed);
+        gHasCachedGeometry[slot].store(true, std::memory_order_release);
+        return LGUnpackGeometryState(packed);
+    }
+    return empty;
 }
 
 struct RenderCall {
@@ -373,7 +378,7 @@ static void LGRenderDiagnostic(LGRenderFailure reason, uint32_t slot, LGRenderSn
             @"commandHasDevice": @(snapshot.commandHasDevice),
             @"commandStatus": @(snapshot.commandStatus)
         }];
-        NSDictionary *report = @{@"version": @"0.1.1", @"engine": @"LiquidGlass27-Unified",
+        NSDictionary *report = @{@"version": @"0.1.2", @"engine": @"LiquidGlass27-Unified",
                                  @"policy": @"skip-frame-retain-replacement", @"events": events};
         NSData *data = [NSJSONSerialization dataWithJSONObject:report options:0 error:nil];
         [data writeToFile:@LG_RENDER_DIAGNOSTIC_PATH options:NSDataWritingAtomic error:nil];
@@ -568,10 +573,14 @@ void LGBackboardRenderShutdown(void) {
     gConfigured = false;
     os_unfair_lock_lock(&gNotifyLock);
     for (uint32_t i = 0; i < LG_MAX_SLOTS; ++i) {
-        if (gStateRegistered[i] && gStateTokens[i] >= 0) notify_cancel(gStateTokens[i]);
-        gStateRegistered[i] = false;
-        gStateTokens[i] = -1;
-        gHasCachedGeometry[i] = false;
+        if (gStateRegistered[i].exchange(false, std::memory_order_acq_rel)) {
+            int tok = gStateTokens[i].exchange(-1, std::memory_order_acq_rel);
+            if (tok >= 0) notify_cancel(tok);
+        } else {
+            gStateTokens[i].store(-1, std::memory_order_relaxed);
+        }
+        gHasCachedGeometry[i].store(false, std::memory_order_release);
+        gCachedPackedGeometry[i].store(0ULL, std::memory_order_relaxed);
     }
     os_unfair_lock_unlock(&gNotifyLock);
     os_unfair_lock_lock(&gPrefsLock);

@@ -121,10 +121,17 @@ static BOOL LGIsLibraryPodView(UIView *view) {
 
 @implementation LGFolderBinding
 - (void)dealloc {
-    if (self.packed) {
-        LGPublishGeometrySlot(self.globalSlot, 0ULL);
-    }
-    LGSlotRelease(gLGFolderUsedSlots, LG_FOLDER_SLOT_COUNT, self.localSlot);
+    uint32_t localSlot = self.localSlot;
+    uint32_t globalSlot = self.globalSlot;
+    BOOL hadPacked = (self.packed != 0ULL);
+    void (^cleanup)(void) = ^{
+        if (hadPacked) {
+            LGPublishGeometrySlot(globalSlot, 0ULL);
+        }
+        LGSlotRelease(gLGFolderUsedSlots, LG_FOLDER_SLOT_COUNT, localSlot);
+    };
+    if (NSThread.isMainThread) cleanup();
+    else dispatch_async(dispatch_get_main_queue(), cleanup);
 }
 @end
 
@@ -206,8 +213,8 @@ static NSMutableDictionary<NSString *, id> *LGFolderCopyConfiguration(CALayer *l
     NSArray<NSString *> *keys = @[
         @"enabled", @"scale", @"ignoresScreenClip", @"marginWidth", @"zoom",
         @"allowsInPlaceFiltering", @"reducesCaptureBitDepth", @"zoomEnabled",
-        @"usesGlobalGroupNamespace", @"groupName", @"groupNamespace",
-        @"layerUsesGlobalGroupNamespace"
+        @"usesGlobalGroupNamespace", @"layerUsesCoreImageFilters",
+        @"windowServerAware", @"groupName", @"groupNamespace"
     ];
     for (NSString *k in keys) {
         id v = LGFolderValue(layer, k);
@@ -262,7 +269,8 @@ static BOOL LGFolderApply(LGFolderBinding *binding, NSString *name, BOOL probe) 
             LGFolderSetIfChanged(layer, @"reducesCaptureBitDepth", @NO);
             LGFolderSetIfChanged(layer, @"zoomEnabled", @NO);
             LGFolderSetIfChanged(layer, @"usesGlobalGroupNamespace", @NO);
-            LGFolderSetIfChanged(layer, @"layerUsesGlobalGroupNamespace", @NO);
+            LGFolderSetIfChanged(layer, @"layerUsesCoreImageFilters", @NO);
+            LGFolderSetIfChanged(layer, @"windowServerAware", @NO);
             LGFolderSetIfChanged(layer, @"groupNamespace", @"com.ning.liquidglass27.folder");
             LGFolderSetIfChanged(layer, @"groupName", binding.groupName);
             binding.needsConfigSync = NO;
@@ -271,28 +279,35 @@ static BOOL LGFolderApply(LGFolderBinding *binding, NSString *name, BOOL probe) 
             if (layer.backgroundColor != NULL) layer.backgroundColor = NULL;
             if (layer.compositingFilter != nil) layer.compositingFilter = nil;
         }
-        id filter = (binding.probe == probe && [binding.filterName isEqualToString:name])
-            ? binding.cachedFilter : nil;
-        if (!filter) {
+        NSArray *filters = layer.filters;
+        id current = filters.count == 1 ? filters.firstObject : nil;
+        SEL typeSel = LGTypeSelector();
+        BOOL matches = binding.probe == probe &&
+            ((binding.cachedFilter && current == binding.cachedFilter) ||
+             ([current respondsToSelector:typeSel] &&
+              [((id (*)(id, SEL))objc_msgSend)(current, typeSel) isEqualToString:name]));
+        if (!matches) {
             Class filterCls = LGFilterClass();
             SEL factory = LGFilterWithTypeSelector();
-            if (filterCls && [filterCls respondsToSelector:factory]) {
-                filter = ((id (*)(id, SEL, id))objc_msgSend)(filterCls, factory, name);
-                if (filter) {
-                    [filter setValue:(probe ? @0.01 : @0.0) forKey:@"inputRadius"];
-                    [filter setValue:@YES forKey:@"inputNormalizeEdges"];
-                    [filter setValue:@YES forKey:@"inputHardEdges"];
-                }
+            id filter = [filterCls respondsToSelector:factory]
+                ? ((id (*)(id, SEL, id))objc_msgSend)(filterCls, factory, name)
+                : nil;
+            if (filter) {
+                if (probe) [filter setValue:@0.01 forKey:@"inputRadius"];
+                layer.filters = @[filter];
+                binding.cachedFilter = filter;
+                matches = YES;
             }
+        } else if (!binding.cachedFilter && current) {
+            binding.cachedFilter = current;
         }
-        if (filter) {
-            binding.cachedFilter = filter;
+        if (matches) {
             binding.filterName = name;
             binding.probe = probe;
-            lock.cachedFilter = filter;
-            lock.active = YES;
-            layer.filters = @[filter];
             binding.active = YES;
+            binding.needsConfigSync = NO;
+            lock.cachedFilter = binding.cachedFilter;
+            lock.active = YES;
             success = YES;
         }
     } @catch (__unused NSException *ex) {
@@ -679,39 +694,48 @@ static void LGFolderRefreshBody(UIView *view) {
         if (binding.backdropIsMaterialRoot && material.layer == binding.backdrop) {
             layer = binding.backdrop;
         } else if (!binding.backdropIsMaterialRoot) {
-            if ([material.layer.sublayers containsObject:binding.backdrop]) {
+            NSArray<CALayer *> *sublayers = material.layer.sublayers;
+            if (sublayers.count == 1 && sublayers.firstObject == binding.backdrop &&
+                [binding.backdrop isKindOfClass:LGBackdropLayerClass()]) {
                 layer = binding.backdrop;
             }
         }
     }
     if (!layer) layer = LGFolderNativeBackdrop(material);
-    if (!layer) {
+    if (!layer || CGRectIsEmpty(layer.bounds)) {
         LGDeferFolder(view, binding);
         return;
     }
 
-    CGFloat width = CGRectGetWidth(material.bounds);
-    CGFloat height = CGRectGetHeight(material.bounds);
+    CGFloat width = CGRectGetWidth(layer.bounds);
+    CGFloat height = CGRectGetHeight(layer.bounds);
     if (width < 1.0 || height < 1.0) {
         LGDeferFolder(view, binding);
         return;
     }
-    CGFloat radius = LGIsSmallFolderView(view)
-        ? LGSmallFolderRadius(view, material, lifecycle)
-        : LGFolderNativeRadius(view, material);
+    CGFloat radius = layer.cornerRadius;
     if (radius <= 0.0) {
-        radius = MIN(width, height) * (LGIsSmallFolderView(view) ? 0.225 : 0.14);
+        radius = LGIsSmallFolderView(view)
+            ? LGSmallFolderRadius(view, material, lifecycle)
+            : LGFolderNativeRadius(view, material);
     }
+    if (!isfinite(radius) || radius < 0.0) {
+        LGDeferFolder(view, binding);
+        return;
+    }
+    radius = MIN(radius, MIN(width, height) * 0.5);
 
     if (binding && (binding.material != material || binding.backdrop != layer)) {
         LGFolderBinding *outgoing = binding;
         binding = nil;
         objc_setAssociatedObject(view, &kLGFolderBindingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LGFolderRestore(lifecycle.previousBinding);
+        if (lifecycle.previousBinding && lifecycle.previousBinding != outgoing) {
+            LGFolderRestore(lifecycle.previousBinding);
+        }
         lifecycle.previousBinding = outgoing;
         NSUInteger gen = ++lifecycle.previousGeneration;
         __weak UIView *weakView = view;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2000 * NSEC_PER_MSEC)),
                        dispatch_get_main_queue(), ^{
             UIView *strong = weakView;
             if (!strong) return;
@@ -897,13 +921,31 @@ static void LGLargeUpdateGlassHook(UIView *s, SEL c) { LGFolderNativeCallback(s,
 static void LGLargeUpdateEffectHook(UIView *s, SEL c) { LGFolderNativeCallback(s, c, gLGOrigLargeUpdateEffect, nil, NO, NO); }
 
 static void LGSmallSetBgViewHook(UIView *s, SEL c, UIView *bg) {
-    LGFolderLifecycle *state = LGFolderLifecycleFor(s);
+    LGFolderLifecycle *state = s ? LGFolderLifecycleFor(s) : nil;
+    // Match Folder 27 0.1.16 anti-detach guard: during folder close crossfade / cleanup,
+    // SpringBoard calls setBackgroundView:nil or setBackgroundView:MTMaterialView.
+    // Do not detach our live LGSmallFolderBackdropView only to re-attach it immediately —
+    // detaching clears CABackdropLayer's compositor cache and causes desktop folder flashes.
+    if (s && state && !LGFolderNativeUpdating(s) && LGFolderModuleEnabled() &&
+        state.ownedSmallBackdropView &&
+        LGSmallFolderSupportsBackgroundView(s.class)) {
+        SEL bgGet = LGBackgroundViewSel();
+        UIView *currentBg = ((id (*)(id, SEL))objc_msgSend)(s, bgGet);
+        Class matCls = LGMaterialClass();
+        BOOL incomingIsStockOrNil = (!bg || (matCls && [bg isKindOfClass:matCls]));
+        if (currentBg == state.ownedSmallBackdropView && incomingIsStockOrNil) {
+            LGFolderRefresh(s);
+            return;
+        }
+    }
     if (gLGOrigSmallSetBgView) {
         if (state) ++state.nativeDepth;
         @try { ((void (*)(id, SEL, id))gLGOrigSmallSetBgView)(s, c, bg); }
         @finally { if (state) --state.nativeDepth; }
     }
-    if (!LGFolderNativeUpdating(s)) LGFolderRefresh(s);
+    if (s && !LGFolderNativeUpdating(s) && (!bg || ![bg isKindOfClass:LGSmallFolderBackdropView.class])) {
+        LGFolderRefresh(s);
+    }
 }
 
 static void LGFolderInstallTriplet(LGFolderHooks *h, NSString *clsName,
@@ -979,13 +1021,33 @@ void LGFolderModuleRefreshAll(void) {
 
 void LGFolderModuleInstall(void) {
     LGFolderInstallAllHooks();
-    LGRegisterPrefsListener(^(__unused const LGGlassPrefs *prefs) {
-        LGFolderModuleRefreshAll();
-    });
-    LGRegisterReadyListener(^{
-        LGFolderModuleRefreshAll();
-    });
-    LGRegisterLockCompleteListener(^{
-        LGFolderModuleRefreshAll();
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (!gLGAppLibrary.installed || !gLGSmall.installed ||
+            !gLGLarge.installed || !gLGFolderMaterialHooks.installed) {
+            __block id bundleObserver = nil;
+            bundleObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification
+                object:nil
+                queue:nil
+                usingBlock:^(__unused NSNotification *note) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        LGFolderInstallAllHooks();
+                        if (gLGAppLibrary.installed && gLGSmall.installed &&
+                            gLGLarge.installed && gLGFolderMaterialHooks.installed && bundleObserver) {
+                            [NSNotificationCenter.defaultCenter removeObserver:bundleObserver];
+                            bundleObserver = nil;
+                        }
+                    });
+                }];
+        }
+        LGRegisterPrefsListener(^(__unused const LGGlassPrefs *prefs) {
+            LGFolderModuleRefreshAll();
+        });
+        LGRegisterReadyListener(^{
+            LGFolderModuleRefreshAll();
+        });
+        LGRegisterLockCompleteListener(^{
+            LGFolderModuleRefreshAll();
+        });
     });
 }

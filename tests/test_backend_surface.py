@@ -136,6 +136,14 @@ int main(void) {
         assert(LGTheseusResolveSurfaceRects(256, 256, &active, 256, 256, &active, &folderGeom, &m) == LGTheseusSurfaceLocal);
         assert(m.cropSource && !m.coversFullDestination && m.cropW == 205 && m.cropH == 205);
 
+        // Real-device pooled atlas backing (1354x750 -> 1206x318) carrying exact 192x192 / 194x194 small folder
+        LGSurfaceRect sfSrc = {0, 0, 192, 192};
+        LGSurfaceRect sfDst = {0, 0, 194, 194};
+        assert(LGTheseusResolveSurfaceRects(1354, 750, &sfSrc, 1206, 318, &sfDst, &folderGeom, &m) == LGTheseusSurfaceLocal);
+        assert(m.cropSource && !m.coversFullDestination && m.cropW == 192 && m.cropH == 192);
+        // Fullscreen framebuffer must STILL be hard-rejected even with small sub-rects
+        assert(LGTheseusResolveSurfaceRects(1290, 2796, &sfSrc, 1290, 2796, &sfDst, &folderGeom, &m) == LGTheseusSurfaceNeedsRegion);
+
         // Dock dimension matcher
         assert(LGDockDimensionMatches(1074, 1074));
         assert(LGDockDimensionMatches(1074, 1138));

@@ -231,9 +231,15 @@ static inline LGTheseusSurfaceStatus LGTheseusResolveSurfaceRects(
 
         float maxW = fmaxf(gw * geomScale * 1.35f + 64.0f, 1280.0f);
         float maxH = fmaxf(gh * geomScale * 1.35f + 64.0f, 1280.0f);
+        // Active rendered sub-rect must always fit geometry bounds; backing pool
+        // textures (e.g. 1354x750 / 1206x318 carrying a 192x192 small folder) are
+        // permitted up to 2048px when valid sub-rects are present and not full-screen.
+        const bool hasSubRects = (srcRectIn != NULL && dstRectIn != NULL);
+        const float maxBackingW = hasSubRects ? fmaxf(maxW, 2048.0f) : maxW;
+        const float maxBackingH = hasSubRects ? fmaxf(maxH, 2048.0f) : maxH;
         if (w > maxW || h > maxH ||
-            (float)srcTexW > maxW || (float)srcTexH > maxH ||
-            (float)dstTexW > maxW || (float)dstTexH > maxH)
+            (float)srcTexW > maxBackingW || (float)srcTexH > maxBackingH ||
+            (float)dstTexW > maxBackingW || (float)dstTexH > maxBackingH)
             return LGTheseusSurfaceNeedsRegion;
 
         float sx = w / gw;

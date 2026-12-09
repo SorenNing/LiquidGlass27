@@ -135,9 +135,9 @@ static UIView *LGDockBackground(UIView *dock) {
     self = [super initWithFrame:frame];
     if (self) {
         self.userInteractionEnabled = NO;
+        self.isAccessibilityElement = NO;
         self.backgroundColor = UIColor.clearColor;
         self.opaque = NO;
-        self.clipsToBounds = YES;
         _groupName = [NSString stringWithFormat:@"com.ning.liquidglass27.dock.%p", self];
         [self configureBackdropLayerIfNeeded];
     }
@@ -145,23 +145,71 @@ static UIView *LGDockBackground(UIView *dock) {
 }
 
 - (void)configureBackdropLayerIfNeeded {
-    if (_backdropConfigured) return;
+    CALayer *layer = self.layer;
     Class backdropCls = LGBackdropLayerClass();
-    if (!backdropCls || ![self.layer isKindOfClass:backdropCls]) return;
+    if (!backdropCls || ![layer isKindOfClass:backdropCls]) return;
+    if (!_backdropConfigured) {
+        @try {
+            [layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
+            [layer setValue:@NO forKey:@"windowServerAware"];
+            [layer setValue:_groupName forKey:@"groupName"];
+            [layer setValue:@"com.ning.liquidglass27.dock" forKey:@"groupNamespace"];
+            [layer setValue:@YES forKey:@"ignoresScreenClip"];
+            [layer setValue:@1.0 forKey:@"scale"];
+            _backdropConfigured = YES;
+        } @catch (__unused NSException *ex) {
+            _backdropConfigured = NO;
+        }
+        if (_backdropConfigured) {
+            static NSString *const kFalseKeys[] = {
+                @"usesGlobalGroupNamespace",
+                @"zoomEnabled",
+                @"allowsInPlaceFiltering",
+                @"reducesCaptureBitDepth",
+            };
+            for (NSUInteger i = 0; i < 4; ++i) {
+                @try { [layer setValue:@NO forKey:kFalseKeys[i]]; }
+                @catch (__unused NSException *ex) {}
+            }
+            @try { [layer setValue:@0.0 forKey:@"marginWidth"]; }
+            @catch (__unused NSException *ex) {}
+            @try { [layer setValue:@0.0 forKey:@"zoom"]; }
+            @catch (__unused NSException *ex) {}
+        }
+    }
+    // Always verify enabled==YES (SpringBoard can disable backdrop layers across lock/app switches).
+    static SEL kIsEnabledSel = NULL;
+    static SEL kSetEnabledSel = NULL;
+    static BOOL kHasDirectEnabled = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SEL getter = sel_registerName("isEnabled");
+        SEL setter = sel_registerName("setEnabled:");
+        Method gm = class_getInstanceMethod(backdropCls, getter);
+        Method sm = class_getInstanceMethod(backdropCls, setter);
+        if (gm && sm && method_getNumberOfArguments(gm) == 2 && method_getNumberOfArguments(sm) == 3) {
+            char ret[16] = {0}, arg[16] = {0};
+            method_getReturnType(gm, ret, sizeof(ret));
+            method_getArgumentType(sm, 2, arg, sizeof(arg));
+            if ((ret[0] == 'B' || ret[0] == 'c') && (arg[0] == 'B' || arg[0] == 'c')) {
+                kIsEnabledSel = getter;
+                kSetEnabledSel = setter;
+                kHasDirectEnabled = YES;
+            }
+        }
+    });
+    if (kHasDirectEnabled) {
+        if (!((BOOL (*)(id, SEL))objc_msgSend)(layer, kIsEnabledSel)) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(layer, kSetEnabledSel, YES);
+        }
+        return;
+    }
     @try {
-        [self.layer setValue:@YES forKey:@"enabled"];
-        [self.layer setValue:@1.0 forKey:@"scale"];
-        [self.layer setValue:_groupName forKey:@"groupName"];
-        [self.layer setValue:@"com.ning.liquidglass27.dock" forKey:@"groupNamespace"];
-        [self.layer setValue:@NO forKey:@"usesGlobalGroupNamespace"];
-        [self.layer setValue:@NO forKey:@"zoomEnabled"];
-        [self.layer setValue:@NO forKey:@"allowsInPlaceFiltering"];
-        [self.layer setValue:@NO forKey:@"reducesCaptureBitDepth"];
-        [self.layer setValue:@0.0 forKey:@"marginWidth"];
-        [self.layer setValue:@0.0 forKey:@"zoom"];
-        [self.layer setValue:@NO forKey:@"ignoresScreenClip"];
+        id enabledVal = [layer valueForKey:@"enabled"];
+        if ([enabledVal isKindOfClass:NSNumber.class] && ![enabledVal boolValue]) {
+            [layer setValue:@YES forKey:@"enabled"];
+        }
     } @catch (__unused NSException *ex) {}
-    _backdropConfigured = YES;
 }
 
 - (BOOL)hasIntactFilterForType:(NSString *)filterType {
@@ -186,10 +234,8 @@ static UIView *LGDockBackground(UIView *dock) {
     @try {
         if (filterCls && [filterCls respondsToSelector:factory]) {
             filter = ((id (*)(id, SEL, id))objc_msgSend)(filterCls, factory, filterType);
-            if (filter) {
-                [filter setValue:(useProbeRadius ? @0.01 : @0.0) forKey:@"inputRadius"];
-                [filter setValue:@YES forKey:@"inputNormalizeEdges"];
-                [filter setValue:@YES forKey:@"inputHardEdges"];
+            if (filter && useProbeRadius) {
+                [filter setValue:@(0.01) forKey:@"inputRadius"];
             }
         }
     } @catch (__unused NSException *ex) {
@@ -843,13 +889,16 @@ void LGDockModuleHandleBackboardStateChange(void) {
 
 void LGDockModuleInstall(void) {
     LGDockInstallHooksIfNeeded();
-    LGRegisterPrefsListener(^(__unused const LGGlassPrefs *prefs) {
-        LGDockModuleRefreshAll();
-    });
-    LGRegisterReadyListener(^{
-        LGDockModuleHandleBackboardStateChange();
-    });
-    LGRegisterLockCompleteListener(^{
-        LGDockModuleRefreshAll();
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        LGRegisterPrefsListener(^(__unused const LGGlassPrefs *prefs) {
+            LGDockModuleRefreshAll();
+        });
+        LGRegisterReadyListener(^{
+            LGDockModuleHandleBackboardStateChange();
+        });
+        LGRegisterLockCompleteListener(^{
+            LGDockModuleRefreshAll();
+        });
     });
 }

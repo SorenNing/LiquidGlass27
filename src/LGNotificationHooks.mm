@@ -1296,7 +1296,8 @@ static void LNInstallAvailableHooks(unsigned retries) {
     else if (!hostingClass) missing = YES;
     Class materialClass = objc_lookUpClass("MTMaterialView");
     if (materialClass && [materialClass isSubclassOfClass:UIView.class])
-        LNInstallMethod(materialClass, @selector(layoutSubviews), (IMP)LNMaterialLayout, &LNOrigMaterialLayout);
+        LGInstallTypedMethodHook(materialClass, @selector(layoutSubviews), 2, "v", NULL,
+                                 (IMP)LNMaterialLayout, &LNOrigMaterialLayout);
     else if (!materialClass) missing = YES;
     Class summaryClass = objc_lookUpClass("NCNotificationSummaryPlatterView");
     if (summaryClass && [summaryClass isSubclassOfClass:UIView.class]) {
@@ -1371,6 +1372,11 @@ void LGNotificationModuleInstall(void) {
         });
         LGRegisterReadyListener(^{
             LGNotifOnStateOrPrefsChanged();
+        });
+        LGRegisterLockCompleteListener(^{
+            if (LGBackboardIsReady() && LGNotificationModuleEnabled()) {
+                LNScheduleVisibleScans();
+            }
         });
         LGRegisterLegibilityChangeCallback(^{
             LNOnWallpaperLegibilityChanged();

@@ -1,4 +1,11 @@
-# LiquidGlass 27 (`com.ning.liquidglass27`) 0.1.1
+# LiquidGlass 27 (`com.ning.liquidglass27`) 0.1.2
+
+## 0.1.2 Merge-Regression & Thermal/Stability Overhaul
+- **Eliminated Poisonous `CAFilter` Attributes (`src/LGDockModule.mm`, `src/LGFolderModule.mm`)**: Removed `inputNormalizeEdges=@YES`, `inputHardEdges=@YES`, and unconditional `inputRadius=@0.0` (none of which existed in the 3 standalone versions), and restored `layerUsesCoreImageFilters=@NO` and `windowServerAware=@NO` across Dock & Folder (removing the typo key `layerUsesGlobalGroupNamespace`).
+- **Fixed Dock Flicker (`src/LGDockModule.mm`)**: Restored `ignoresScreenClip=@YES` and per-refresh `isEnabled`/`setEnabled:YES` re-arming from standalone `dock27 0.1.32`.
+- **Fixed Desktop Folder & App Library Flicker/Disappearance (`src/LGFolderModule.mm`, `src/LGTweakEntry.mm`, `backboard/LGTheseusClearRenderer.h`)**: Restored synchronous constructor hook installation (so `SBHLibraryCategoryPodBackgroundView +layerClass` swaps before App Library instantiation) + `NSBundleDidLoadNotification` retry; restored `LGSmallSetBgViewHook` anti-detach guard, `LGFolderApply` `matches` check (no redundant `layer.filters` rewrites), `2.0s` crossfade grace, main-queue `dealloc` slot cleanup, and non-fullscreen pooled atlas sub-rect support (`<= 2048px` backing when active sub-rects match geometry, e.g. `1354x750 -> 192x192`).
+- **Fixed Lockscreen Camera Button & Notification Visibility Loss (`src/LGNotificationPlatterView.mm`, `src/LGNotificationHooks.mm`)**: Restored `-setHidden:` and `-setAlpha:` overrides on `LGNotificationPlatterView`, unified `MTMaterialView` hooking via `LGInstallTypedMethodHook`, and added lock-complete rescanning.
+- **Fixed Thermal/Lag Regression (`backboard/LGTheseusClearRenderer.mm`, `backboard/LGBackboardRender.mm`, `src/LGCommon.mm`)**: Raised shared scratch texture pool cap `16 -> 48` with bounded `push_back` (fixing texture thrashing & unbounded GPU texture leak), upgraded `ReadSlotGeometry` to lock-free atomic token + packed state cache across all 1,026 slots, and guarded `LGPublishGeometrySlot` with `os_unfair_lock`.
 
 ## 0.1.1 Metal Pipeline Entry Fix & Reference Parity
 - **Fixed Root Cause of 0.1.0 `encode-unavailable` Across All 3 Profiles (`backboard/LGTheseusClearRenderer.mm`)**: Corrected vertex function lookup in `EnsurePipelinesLocked` from `"glassVertex"` to `"vertexPassthrough"` (matching `TheseusShaders.metal`), unlocking Notification, Folder, and Dock rendering in the unified engine.
