@@ -1,0 +1,9 @@
+LiquidGlass 27 (com.ning.liquidglass27)
+Author: Ning
+
+Unified Theseus Clear Metal liquid glass engine for iOS 17 SpringBoard Notifications,
+Home Screen & App Library Folders, and Home Screen / Floating Dock.
+
+Third-party components:
+- Theseus (Apache-2.0): Vendor/Theseus/LICENSE and Vendor/Theseus/NOTICE
+- RootHide stub headers/license: packaging/include/roothide/LICENSE

@@ -1,0 +1,21 @@
+{
+  "package": "com.ning.liquidglass27",
+  "name": "LiquidGlass 27",
+  "version": "0.1.0",
+  "author": "Ning",
+  "maintainer": "Ning",
+  "schemes": {
+    "rootless": {
+      "arch": "arm64",
+      "architecture": "iphoneos-arm64",
+      "prefix": "var/jb",
+      "minOS": "17.0"
+    },
+    "roothide": {
+      "arch": "arm64e",
+      "architecture": "iphoneos-arm64e",
+      "prefix": "",
+      "minOS": "17.0"
+    }
+  }
+}

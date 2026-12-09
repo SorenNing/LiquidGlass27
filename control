@@ -1,0 +1,12 @@
+Package: com.ning.liquidglass27
+Name: LiquidGlass 27
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Unified iOS 27 Theseus Clear Metal liquid glass engine for Notifications, Folders, and Dock — single backboardd backend, single SpringBoard frontend, and native Settings toggles & sliders.
+Depends: mobilesubstrate, preferenceloader, firmware (>= 17.0)
+Conflicts: com.ning.liquidnotification, com.ning.notificationplatterglass, com.ning.glassfolder, com.ning.glassswitchdock
+Replaces: com.ning.liquidnotification, com.ning.notificationplatterglass, com.ning.glassfolder, com.ning.glassswitchdock
+Section: Tweaks
+Maintainer: Ning
+Author: Ning
+Tag: purpose::extension

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Unified LiquidGlass 27 contract & regression guard suite."""
+from pathlib import Path
+import hashlib, json, plistlib, re
+
+P = Path(__file__).resolve().parents[1]
+VENDOR = P / 'Vendor/Theseus/Sources/Theseus/Shaders/TheseusShaders.metal'
+VENDOR_SHA256 = '608b0a6dd118a035c72c84009b56233d69e42b3020e95e9b184e72bf250db3fd'
+
+
+def main():
+    assert hashlib.sha256(VENDOR.read_bytes()).hexdigest() == VENDOR_SHA256, 'Vendor shader modified!'
+
+    # Control & config checks
+    ctrl = dict(line.split(': ', 1) for line in (P / 'control').read_text().splitlines() if ': ' in line)
+    assert ctrl['Package'] == 'com.ning.liquidglass27'
+    assert ctrl['Name'] == 'LiquidGlass 27'
+    assert ctrl['Version'] == '0.1.0'
+    assert ctrl['Author'] == 'Ning' and ctrl['Maintainer'] == 'Ning'
+    conflicts = {c.strip() for c in ctrl['Conflicts'].split(',')}
+    for old in ('com.ning.liquidnotification', 'com.ning.notificationplatterglass',
+                'com.ning.glassfolder', 'com.ning.glassswitchdock'):
+        assert old in conflicts, f'Missing Conflicts entry: {old}'
+
+    cfg = json.loads((P / 'packaging/config.json').read_text())
+    assert cfg['package'] == 'com.ning.liquidglass27'
+    assert cfg['version'] == '0.1.0'
+    assert cfg['author'] == 'Ning' and cfg['maintainer'] == 'Ning'
+
+    # Filter plists
+    sb_filter = plistlib.loads((P / 'src/Filter.plist').read_bytes())
+    bb_filter = plistlib.loads((P / 'backboard/Filter.plist').read_bytes())
+    assert sb_filter == {'Filter': {'Bundles': ['com.apple.springboard']}}
+    assert bb_filter == {'Filter': {'Bundles': ['com.apple.backboardd']}}
+
+    # Prefs plist & controller checks
+    assert not list((P / 'prefs').rglob('*.png')), 'No PNG icons allowed in prefs'
+    root_plist = plistlib.loads((P / 'prefs/Resources/Root.plist').read_bytes())
+    switches = [it for it in root_plist['items'] if it.get('cell') == 'PSSwitchCell']
+    sliders = [it for it in root_plist['items'] if it.get('cell') == 'PSSliderCell']
+    assert len(switches) == 3, f'Expected 3 switches, got {len(switches)}'
+    assert {s['key'] for s in switches} == {'enableNotification', 'enableFolder', 'enableDock'}
+    assert len(sliders) == 17, f'Expected 17 sliders, got {len(sliders)}'
+    info_plist = plistlib.loads((P / 'prefs/Resources/Info.plist').read_bytes())
+    assert info_plist['CFBundleShortVersionString'] == '0.1.0'
+    assert info_plist['NSPrincipalClass'] == 'LGPrefsController'
+    prefs_mm = (P / 'prefs/LGPrefsController.mm').read_text()
+    assert 'NSMutableArray *_specifiers' not in prefs_mm
+    assert '[self valueForKey:@"_specifiers"]' in prefs_mm
+
+    # Single constructor per process
+    sb_ctors = [f.name for f in (P / 'src').glob('*.mm') if '__attribute__((constructor))' in f.read_text()]
+    bb_ctors = [f.name for f in (P / 'backboard').glob('*.mm') if '__attribute__((constructor))' in f.read_text()]
+    assert sb_ctors == ['LGTweakEntry.mm'], f'Expected single SpringBoard constructor, got {sb_ctors}'
+    assert bb_ctors == ['LGBackboardRegister.mm'], f'Expected single backboardd constructor, got {bb_ctors}'
+
+    # Single CABackdropLayer hook installer across entire SpringBoard frontend
+    backdrop_hook_files = [f.name for f in (P / 'src').glob('*.mm')
+                           if 'LGInstallBackdropSetter' in f.read_text()]
+    assert backdrop_hook_files == ['LGCommon.mm'], f'Duplicate CABackdropLayer hooks: {backdrop_hook_files}'
+
+    # Notification 0.1.5 stack & EvenOdd cutout guards
+    nh = (P / 'src/LGNotificationHooks.mm').read_text()
+    npv = (P / 'src/LGNotificationPlatterView.mm').read_text()
+    for banned in ('LNNativeStackDepthKey', 'LNDimmingStackDepthKey', 'hasNativeStack'):
+        assert banned not in nh, f'Regression: banned stack heuristic {banned} found'
+    assert 'lg_setRearStackCutoutRect:' in nh and 'lg_setRearStackCutoutRect:' in npv
+    assert 'kCAFillRuleEvenOdd' in npv
+    assert '_visualStylingProviderForRecipe:category:andUserInterfaceStyle:' in npv
+
+    # Folder 0.1.16 guards
+    fm = (P / 'src/LGFolderModule.mm').read_text()
+    assert 'LGSmallFolderBackdropView' in fm
+    assert 'SBHLibraryCategoryPodBackgroundView' in fm
+    assert '0.0156f' in fm
+
+    # Dock 0.1.32 guards
+    dm = (P / 'src/LGDockModule.mm').read_text()
+    assert 'LGDockAppearanceBegin' in dm
+    assert 'SBDockView' in dm and 'SBFloatingDockPlatterView' in dm
+    assert '(isDark ? 0.14 : 0.10) * 1.8 * 0.8' in dm
+
+    # Unified renderer guards
+    rend = (P / 'backboard/LGTheseusClearRenderer.mm').read_text()
+    assert 'LGTheseusComputeLinearBlurTaps' in rend
+    assert 'EncodeCropPass(' not in rend
+    assert 'compositeNotif' in rend and 'compositeFolder' in rend and 'compositeDock' in rend
+    assert '0.06f * 1.8f * 0.8f' in rend
+    assert 'outParams->chainInner.x *= 0.75f;' in rend
+    assert 'LGEmbeddedShaderMetallib.inc' in rend
+
+    # Workflow manual-only guard
+    wf = (P / '.github/workflows/build-manual.yml').read_text()
+    assert 'workflow_dispatch:' in wf
+    assert 'push:' not in wf and 'pull_request:' not in wf
+    assert 'macos-15-intel' in wf
+
+    print('CONTRACTS OK: LiquidGlass 27 0.1.0 unified single-engine invariants verified')
+
+
+if __name__ == '__main__':
+    main()
