@@ -13,9 +13,9 @@ namespace {
 
 static constexpr float kTintSpectrum = 0.5f;
 static constexpr float kClearFullBlurSigmaPt = 1.31f;
-static constexpr float kClearDetailShare = 0.35f;
-static constexpr float kClearCoarseShare = 0.65f;
-static constexpr float kBlurSoftnessPt = 0.50f;
+static constexpr float kClearDetailShare = 0.5f;
+static constexpr float kClearCoarseShare = 1.0f;
+static constexpr float kBlurSoftnessPt = 0.33f;
 
 static os_unfair_lock gRenderLock = OS_UNFAIR_LOCK_INIT;
 static id<MTLDevice> gDevice = nil;
@@ -143,6 +143,8 @@ static id<MTLLibrary> EnsureLibraryLocked(id<MTLDevice> device, id<MTLLibrary> e
                                                 nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     NSError *err = nil;
     gEmbeddedLibrary = [device newLibraryWithData:data error:&err];
+#else
+    (void)device;
 #endif
     return gEmbeddedLibrary;
 }
@@ -257,7 +259,7 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         return true;
     }
 
-    id<MTLFunction> vert = [library newFunctionWithName:@"glassVertex"];
+    id<MTLFunction> vert = [library newFunctionWithName:@"vertexPassthrough"];
     id<MTLFunction> blurH = [library newFunctionWithName:@"gaussianBlurHorizontal"];
     id<MTLFunction> blurV = [library newFunctionWithName:@"gaussianBlurVertical"];
     id<MTLFunction> fragNotif = MakeProfiledFragment(library, (int)LGProfileNotification);
@@ -307,7 +309,8 @@ static id<MTLBuffer> WeightsBufferLocked(id<MTLDevice> device, int32_t radius, f
 static id<MTLTexture> CheckoutBucketedScratchLocked(id<MTLDevice> device,
                                                     NSUInteger minWidth,
                                                     NSUInteger minHeight,
-                                                    MTLPixelFormat format) {
+                                                    MTLPixelFormat format,
+                                                    bool exactBucket = false) {
     if (!gTexturePool) gTexturePool = new std::vector<PooledTexture>();
     const NSUInteger bw = BucketSize64(minWidth);
     const NSUInteger bh = BucketSize64(minHeight);
@@ -316,9 +319,11 @@ static id<MTLTexture> CheckoutBucketedScratchLocked(id<MTLDevice> device,
     PooledTexture *best = nullptr;
     NSUInteger bestArea = NSUIntegerMax;
     for (auto &slot : *gTexturePool) {
-        if (!slot.inUse && slot.format == format &&
-            slot.width >= bw && slot.height >= bh &&
-            slot.width <= bw + 256u && slot.height <= bh + 256u) {
+        bool dimsMatch = exactBucket
+            ? (slot.width == bw && slot.height == bh)
+            : (slot.width >= bw && slot.height >= bh &&
+               slot.width <= bw + 256u && slot.height <= bh + 256u);
+        if (!slot.inUse && slot.format == format && dimsMatch) {
             NSUInteger area = slot.width * slot.height;
             if (area < bestArea) {
                 bestArea = area;
@@ -782,8 +787,8 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
     outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);
 
     if (profile == LGProfileFolder) {
-        // Folder 27 0.1.16: original Vendor side-band, 2-stage blur, 0.06 ring (x1.3 in shader), zero shader drop shadow
-        outParams->glassShadow = simd_make_float4(0.06f, 0.0f, dropShadowSigmaPt * scale, 8.03f * scale);
+        // Folder 27 0.1.16: original Vendor side-band, 2-stage blur, zero shader shadow (shadow is on unclipped host)
+        outParams->glassShadow = simd_make_float4(0.0f, 0.0f, dropShadowSigmaPt * scale, 8.03f * scale);
         outParams->glassBlur = simd_make_float4(0.0f, 0.0f, isDark ? 1.0f : 0.0f, hasCoarseBlur ? 1.0f : 0.0f);
         return;
     }
@@ -922,10 +927,10 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
             if (!scratchA) {
                 NSUInteger reqW = blurW < 320u ? 320u : blurW;
                 NSUInteger reqH = blurH < 128u ? 128u : blurH;
-                scratchA = CheckoutBucketedScratchLocked(device, reqW, reqH, scratchFormat);
-                coarseTex = scratchA ? CheckoutBucketedScratchLocked(device, reqW, reqH, scratchFormat) : nil;
+                scratchA = CheckoutBucketedScratchLocked(device, reqW, reqH, scratchFormat, false);
+                coarseTex = scratchA ? CheckoutBucketedScratchLocked(device, reqW, reqH, scratchFormat, wantThreeScratch) : nil;
                 detailTex = (wantThreeScratch && coarseTex)
-                    ? CheckoutBucketedScratchLocked(device, reqW, reqH, scratchFormat)
+                    ? CheckoutBucketedScratchLocked(device, coarseTex.width, coarseTex.height, scratchFormat, true)
                     : nil;
                 if (!scratchA || !coarseTex || (wantThreeScratch && !detailTex)) {
                     CheckinScratchLocked(scratchA, coarseTex, detailTex);

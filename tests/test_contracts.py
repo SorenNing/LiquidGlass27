@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified LiquidGlass 27 contract & regression guard suite."""
 from pathlib import Path
-import hashlib, json, plistlib, re
+import hashlib, importlib.util, json, plistlib, re, tempfile
 
 P = Path(__file__).resolve().parents[1]
 VENDOR = P / 'Vendor/Theseus/Sources/Theseus/Shaders/TheseusShaders.metal'
@@ -15,7 +15,7 @@ def main():
     ctrl = dict(line.split(': ', 1) for line in (P / 'control').read_text().splitlines() if ': ' in line)
     assert ctrl['Package'] == 'com.ning.liquidglass27'
     assert ctrl['Name'] == 'LiquidGlass 27'
-    assert ctrl['Version'] == '0.1.0'
+    assert ctrl['Version'] == '0.1.1'
     assert ctrl['Author'] == 'Ning' and ctrl['Maintainer'] == 'Ning'
     conflicts = {c.strip() for c in ctrl['Conflicts'].split(',')}
     for old in ('com.ning.liquidnotification', 'com.ning.notificationplatterglass',
@@ -24,7 +24,7 @@ def main():
 
     cfg = json.loads((P / 'packaging/config.json').read_text())
     assert cfg['package'] == 'com.ning.liquidglass27'
-    assert cfg['version'] == '0.1.0'
+    assert cfg['version'] == '0.1.1'
     assert cfg['author'] == 'Ning' and cfg['maintainer'] == 'Ning'
 
     # Filter plists
@@ -42,7 +42,7 @@ def main():
     assert {s['key'] for s in switches} == {'enableNotification', 'enableFolder', 'enableDock'}
     assert len(sliders) == 17, f'Expected 17 sliders, got {len(sliders)}'
     info_plist = plistlib.loads((P / 'prefs/Resources/Info.plist').read_bytes())
-    assert info_plist['CFBundleShortVersionString'] == '0.1.0'
+    assert info_plist['CFBundleShortVersionString'] == '0.1.1'
     assert info_plist['NSPrincipalClass'] == 'LGPrefsController'
     prefs_mm = (P / 'prefs/LGPrefsController.mm').read_text()
     assert 'NSMutableArray *_specifiers' not in prefs_mm
@@ -80,7 +80,7 @@ def main():
     assert 'SBDockView' in dm and 'SBFloatingDockPlatterView' in dm
     assert '(isDark ? 0.14 : 0.10) * 1.8 * 0.8' in dm
 
-    # Unified renderer guards
+    # Unified renderer guards + cross-check every Metal entry point name against generated shader
     rend = (P / 'backboard/LGTheseusClearRenderer.mm').read_text()
     assert 'LGTheseusComputeLinearBlurTaps' in rend
     assert 'EncodeCropPass(' not in rend
@@ -88,6 +88,22 @@ def main():
     assert '0.06f * 1.8f * 0.8f' in rend
     assert 'outParams->chainInner.x *= 0.75f;' in rend
     assert 'LGEmbeddedShaderMetallib.inc' in rend
+    assert 'kClearDetailShare = 0.5f;' in rend
+    assert 'kClearCoarseShare = 1.0f;' in rend
+    assert 'kBlurSoftnessPt = 0.33f;' in rend
+
+    spec = importlib.util.spec_from_file_location('unified_shader', P / 'tools/unified-shader.py')
+    us = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(us)
+    with tempfile.TemporaryDirectory() as tmp:
+        out_metal = Path(tmp) / 'check.metal'
+        us.build(out_metal)
+        metal_src = out_metal.read_text()
+    metal_entries = set(re.findall(r'^\s*(?:vertex|fragment|kernel)\s+\S+\s+(\w+)\s*\(', metal_src, re.M))
+    renderer_lookups = set(re.findall(r'newFunctionWithName:@"([^"]+)"', rend))
+    assert renderer_lookups, 'Renderer must look up Metal entry points'
+    missing_entries = renderer_lookups - metal_entries
+    assert not missing_entries, f'Renderer looks up non-existent Metal entry points: {missing_entries} (have {metal_entries})'
 
     # Workflow manual-only guard
     wf = (P / '.github/workflows/build-manual.yml').read_text()
@@ -95,7 +111,7 @@ def main():
     assert 'push:' not in wf and 'pull_request:' not in wf
     assert 'macos-15-intel' in wf
 
-    print('CONTRACTS OK: LiquidGlass 27 0.1.0 unified single-engine invariants verified')
+    print('CONTRACTS OK: LiquidGlass 27 0.1.1 unified single-engine invariants verified')
 
 
 if __name__ == '__main__':
