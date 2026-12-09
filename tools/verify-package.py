@@ -170,7 +170,9 @@ def verify(deb, scheme):
         prefs_info = macho(files[prefs_bin_path], scheme, expected_filetype=8)
         bundle_dir = Path(temp) / 'LiquidGlass27Prefs.bundle'
         (bundle_dir / '_CodeSignature').mkdir(parents=True)
-        for rel in ('LiquidGlass27Prefs', 'Info.plist', 'Root.plist', '_CodeSignature/CodeResources'):
+        for rel in ('LiquidGlass27Prefs', 'Info.plist', 'Root.plist',
+                    'Notification.plist', 'Folder.plist', 'Dock.plist',
+                    '_CodeSignature/CodeResources'):
             dst = bundle_dir / rel
             dst.write_bytes(files[pb + rel])
             if rel == 'LiquidGlass27Prefs':
