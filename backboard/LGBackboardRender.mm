@@ -219,37 +219,44 @@ static LGGlassPrefs ReadCurrentPrefs(void) {
 static LGGeometryState ReadSlotGeometry(uint32_t slot) {
     LGGeometryState empty{};
     if (slot >= LG_MAX_SLOTS) return empty;
+    // Steady-state 120Hz hot path: pure lock-free atomic read (zero per-frame notify_check syscalls).
+    if (gStateRegistered[slot].load(std::memory_order_acquire) &&
+        gHasCachedGeometry[slot].load(std::memory_order_acquire)) {
+        return LGUnpackGeometryState(gCachedPackedGeometry[slot].load(std::memory_order_relaxed));
+    }
     int token = -1;
-    if (gStateRegistered[slot].load(std::memory_order_acquire)) {
-        token = gStateTokens[slot].load(std::memory_order_relaxed);
-    } else {
-        os_unfair_lock_lock(&gNotifyLock);
-        if (!gStateRegistered[slot].load(std::memory_order_relaxed)) {
-            char name[128];
-            snprintf(name, sizeof(name), LG_STATE_SLOT_PREFIX "%u", slot);
-            int reg = -1;
-            if (notify_register_check(name, &reg) == NOTIFY_STATUS_OK && reg >= 0) {
-                gStateTokens[slot].store(reg, std::memory_order_relaxed);
-                gStateRegistered[slot].store(true, std::memory_order_release);
-                token = reg;
+    os_unfair_lock_lock(&gNotifyLock);
+    if (!gStateRegistered[slot].load(std::memory_order_relaxed)) {
+        char name[128];
+        snprintf(name, sizeof(name), LG_STATE_SLOT_PREFIX "%u", slot);
+        int reg = -1;
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+        if (notify_register_dispatch(name, &reg, q, ^(int t) {
+            uint64_t updated = 0;
+            if (notify_get_state(t, &updated) == NOTIFY_STATUS_OK) {
+                gCachedPackedGeometry[slot].store(updated, std::memory_order_relaxed);
+                gHasCachedGeometry[slot].store(true, std::memory_order_release);
             }
-        } else {
-            token = gStateTokens[slot].load(std::memory_order_relaxed);
+        }) == NOTIFY_STATUS_OK && reg >= 0) {
+            uint64_t initial = 0;
+            if (notify_get_state(reg, &initial) == NOTIFY_STATUS_OK) {
+                gCachedPackedGeometry[slot].store(initial, std::memory_order_relaxed);
+                gHasCachedGeometry[slot].store(true, std::memory_order_release);
+            }
+            gStateTokens[slot].store(reg, std::memory_order_relaxed);
+            gStateRegistered[slot].store(true, std::memory_order_release);
+            token = reg;
         }
-        os_unfair_lock_unlock(&gNotifyLock);
+    } else {
+        token = gStateTokens[slot].load(std::memory_order_relaxed);
+    }
+    os_unfair_lock_unlock(&gNotifyLock);
+    if (gHasCachedGeometry[slot].load(std::memory_order_acquire)) {
+        return LGUnpackGeometryState(gCachedPackedGeometry[slot].load(std::memory_order_relaxed));
     }
     if (token < 0) return empty;
-    int changed = 0;
-    if (gHasCachedGeometry[slot].load(std::memory_order_acquire) &&
-        notify_check(token, &changed) == NOTIFY_STATUS_OK && changed == 0) {
-        return LGUnpackGeometryState(gCachedPackedGeometry[slot].load(std::memory_order_relaxed));
-    }
     uint64_t packed = 0;
-    bool ok = notify_get_state(token, &packed) == NOTIFY_STATUS_OK;
-    if (!ok && gHasCachedGeometry[slot].load(std::memory_order_acquire)) {
-        return LGUnpackGeometryState(gCachedPackedGeometry[slot].load(std::memory_order_relaxed));
-    }
-    if (ok) {
+    if (notify_get_state(token, &packed) == NOTIFY_STATUS_OK) {
         gCachedPackedGeometry[slot].store(packed, std::memory_order_relaxed);
         gHasCachedGeometry[slot].store(true, std::memory_order_release);
         return LGUnpackGeometryState(packed);
@@ -378,7 +385,7 @@ static void LGRenderDiagnostic(LGRenderFailure reason, uint32_t slot, LGRenderSn
             @"commandHasDevice": @(snapshot.commandHasDevice),
             @"commandStatus": @(snapshot.commandStatus)
         }];
-        NSDictionary *report = @{@"version": @"0.1.5", @"engine": @"LiquidGlass27-Unified",
+        NSDictionary *report = @{@"version": @"0.1.6", @"engine": @"LiquidGlass27-Unified",
                                  @"policy": @"skip-frame-retain-replacement", @"events": events};
         NSData *data = [NSJSONSerialization dataWithJSONObject:report options:0 error:nil];
         [data writeToFile:@LG_RENDER_DIAGNOSTIC_PATH options:NSDataWritingAtomic error:nil];
@@ -492,7 +499,11 @@ static void ExecuteRender(const RenderCall &a) {
             route.profile, boundsOffset >= 0, dstWorldX, dstWorldY,
             &geometry, &surfaceMapping);
         if (surfaceStatus != LGTheseusSurfaceLocal) {
-            fail(surfaceStatus == LGTheseusSurfaceInvalid ? LGDimensionMismatch : LGRegionUnavailable);
+            // Silently skip transient 1px screen-edge clipped slivers during paging/scroll
+            // instead of serializing diagnostic JSON to disk on every offscreen swipe.
+            if (srcRect.w >= 2u && srcRect.h >= 2u && dstRect.w >= 2u && dstRect.h >= 2u) {
+                fail(surfaceStatus == LGTheseusSurfaceInvalid ? LGDimensionMismatch : LGRegionUnavailable);
+            }
             return;
         }
         gBindings.stopEncoders(a.context);

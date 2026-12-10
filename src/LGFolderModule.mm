@@ -267,14 +267,17 @@ static BOOL LGFolderApply(LGFolderBinding *binding, NSString *name, BOOL probe) 
     [CATransaction setDisableActions:YES];
     @try {
         if (binding.needsConfigSync) {
+            double targetScale = (lock.targetScale > 0.0) ? lock.targetScale : 0.5;
             LGFolderSetIfChanged(layer, @"enabled", @YES);
-            // Low-power 0.5x capture + 32-bit BGRA8Unorm (8x lower GPU memory bandwidth; native @3x icons & corners)
-            LGFolderSetIfChanged(layer, @"scale", @0.5);
+            // Full 10-bit BGRA10_XR capture (reducesCaptureBitDepth=@NO eliminates 5-bit BGR5A1 banding);
+            // 0.667x (128x128 Retina @2x) for small folders and 0.5x (1.5 px/pt) for large folders /
+            // App Library pods, paired with zero-ghosting single-pass 9-tap Gaussian.
+            LGFolderSetIfChanged(layer, @"scale", @(targetScale));
             LGFolderSetIfChanged(layer, @"ignoresScreenClip", @NO);
             LGFolderSetIfChanged(layer, @"marginWidth", @0.0);
             LGFolderSetIfChanged(layer, @"zoom", @0.0);
             LGFolderSetIfChanged(layer, @"allowsInPlaceFiltering", @NO);
-            LGFolderSetIfChanged(layer, @"reducesCaptureBitDepth", @YES);
+            LGFolderSetIfChanged(layer, @"reducesCaptureBitDepth", @NO);
             LGFolderSetIfChanged(layer, @"zoomEnabled", @NO);
             LGFolderSetIfChanged(layer, @"usesGlobalGroupNamespace", @NO);
             LGFolderSetIfChanged(layer, @"layerUsesCoreImageFilters", @NO);
@@ -803,8 +806,8 @@ static void LGFolderRefreshBody(UIView *view) {
         lock.layer = layer;
         lock.recordOriginals = YES;
         lock.suppressVisualStyling = binding.suppressVisualStyling;
-        lock.targetScale = 0.5;
-        lock.targetReducesBitDepth = YES;
+        lock.targetScale = LGIsSmallFolderView(view) ? (2.0 / 3.0) : 0.5;
+        lock.targetReducesBitDepth = NO;
         lock.groupName = binding.groupName;
         lock.groupNamespace = @"com.ning.liquidglass27.folder";
         lock.originalFilters = layer.filters;
@@ -1095,9 +1098,6 @@ void LGFolderModuleInstall(void) {
             LGFolderModuleRefreshAll();
         });
         LGRegisterReadyListener(^{
-            LGFolderModuleRefreshAll();
-        });
-        LGRegisterLockCompleteListener(^{
             LGFolderModuleRefreshAll();
         });
     });

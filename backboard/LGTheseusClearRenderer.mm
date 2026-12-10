@@ -6,6 +6,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <dispatch/dispatch.h>
 #import <os/lock.h>
+#include <atomic>
 #include <math.h>
 #include <pthread.h>
 #include <string.h>
@@ -139,8 +140,40 @@ static MTLPixelFormat gLastScratchFormat = MTLPixelFormatInvalid;
 static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
 static uint64_t gPoolFrameSeq = 0;
 static uint64_t gCmdScratchSeq = 0;
+static std::atomic<uint64_t> gRendererEpoch{1};
+static pthread_key_t gThreadFastCacheKey;
 static constexpr size_t kMaxPoolTextures = 48;
 static constexpr size_t kMaxActiveCmdEntries = 32;
+
+struct TLRenderFastCache {
+    uint64_t epoch = 0;
+    uintptr_t deviceKey = 0;
+    uintptr_t explicitLibKey = 0;
+    MTLPixelFormat scratchFormat = MTLPixelFormatInvalid;
+    MTLPixelFormat destFormat = MTLPixelFormatInvalid;
+    PipelineSet pipes{};
+    id<MTLBuffer> quadBuffer = nil;
+    id<MTLBuffer> zeroMergeBuffer = nil;
+    id<MTLTexture> clearTex = nil;
+    LGExactCache<LGRenderUniformKey, RenderUniformSet, 32> uniforms;
+};
+
+static void ReleaseTLRenderFastCache(void *ptr) {
+    delete static_cast<TLRenderFastCache *>(ptr);
+}
+
+static TLRenderFastCache *ThreadLocalRenderFastCache(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pthread_key_create(&gThreadFastCacheKey, ReleaseTLRenderFastCache);
+    });
+    auto *cache = static_cast<TLRenderFastCache *>(pthread_getspecific(gThreadFastCacheKey));
+    if (!cache) {
+        cache = new TLRenderFastCache();
+        pthread_setspecific(gThreadFastCacheKey, cache);
+    }
+    return cache;
+}
 
 struct ScopedUnfairLock {
     os_unfair_lock *lock;
@@ -164,6 +197,7 @@ static void ClearDockUniformBuffersLocked(void) {
 
 static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     if (gDevice == device) return;
+    gRendererEpoch.fetch_add(1, std::memory_order_release);
     gDevice = device;
     gEmbeddedLibrary = nil;
     gEmbeddedAttempted = false;
@@ -682,15 +716,14 @@ void LGTheseusBuildParamsForProfile(LGGlassProfile profile,
         float fullSigmaPt = LGPrefsBlurSigmaPt(&p) * fminf(fmaxf(kTintSpectrum * 2.0f, 0.0f), 1.0f);
         float detailSigmaPt = hypotf(fullSigmaPt * kClearDetailShare, kBlurSoftnessPt);
         float coarseSigmaPt = hypotf(fullSigmaPt * kClearCoarseShare, kBlurSoftnessPt);
-        // Exact iOS 27.3 LockScreenNotificationsRecipe (DesignLibrary 24C5058a):
-        // innerAmount = 0.50 * shortSide, innerHeight = 0.18 * shortSide (tight jewel rim),
-        // black lift = 0.075 (0.056 in dark appearance for crystal-clear depth without white haze).
-        float innerAmountPt = fminf(0.50f * shortSidePt, 44.0f) * LGPrefsInnerRefractionScale(&p) * thick;
-        float innerHeightPt = fminf(0.18f * shortSidePt, 14.0f) * LGPrefsInnerRefractionHeightScale(&p) * thick;
-        float outerAmountPt = fmaxf(14.0f, shortSidePt * 0.20f) * LGPrefsOuterRefractionScale(&p) * thick;
-        float outerHeightPt = fmaxf(12.0f, shortSidePt * 0.16f) * outerThick * thick;
-        float outerBandPt = fminf(fminf(9.0f, shortSidePt * 0.20f) * outerThick * thick, shortSidePt * 0.45f);
-        float blackLift = LGPrefsFaceBlackLift(&p) * (isDark ? 0.75f : 1.0f);
+        // 0.1.6 crystal-clear liquid glass: rich prism refraction + clean dark/light contrast
+        // without milky haze (paired with single-pass in-shader Gaussian for zero-pass thermal relief).
+        float innerAmountPt = fminf(0.62f * shortSidePt, 54.0f) * LGPrefsInnerRefractionScale(&p) * thick;
+        float innerHeightPt = fminf(0.30f * shortSidePt, 18.0f) * LGPrefsInnerRefractionHeightScale(&p) * thick;
+        float outerAmountPt = fmaxf(15.0f, shortSidePt * 0.24f) * LGPrefsOuterRefractionScale(&p) * thick;
+        float outerHeightPt = fmaxf(14.0f, shortSidePt * 0.19f) * outerThick * thick;
+        float outerBandPt = fminf(fminf(11.0f, shortSidePt * 0.24f) * outerThick * thick, shortSidePt * 0.46f);
+        float blackLift = LGPrefsFaceBlackLift(&p) * (isDark ? 0.755f : 1.0f);
         float fillR = 0.0f, fillG = 0.0f, fillB = 0.0f, fillA = 0.0f;
         LGPrefsFaceFillRGBA(&p, isDark, &fillR, &fillG, &fillB, &fillA);
         bool blurEnabled = (hasCoarseBlur && fullSigmaPt > 0.01f && (p.blurOpacity > 0 || p.edgeBlurOpacity > 0));
@@ -945,18 +978,30 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
     const NSUInteger cropH = (NSUInteger)mapping.cropH;
     const bool tinyClipSliver = (cropW < 6u || cropH < 6u);
 
-    // Quarter-res blur for large surfaces (> 512px) and half-res otherwise:
-    // cuts GPU blur pixel load up to 16x with zero visible softness loss.
-    const NSUInteger blurW = (cropW > 512u) ? ((cropW + 3u) / 4u)
-                           : ((cropW >= 32u) ? ((cropW + 1u) / 2u) : cropW);
-    const NSUInteger blurH = (cropH > 512u) ? ((cropH + 3u) / 4u)
-                           : ((cropH >= 32u) ? ((cropH + 1u) / 2u) : cropH);
+    LGGlassPrefs activePrefs = prefs ? *prefs : LGDefaultPrefs();
+    LGSanitizePrefs(&activePrefs);
+
+    // Single-pass in-shader 9-tap hardware-bilinear Gaussian for sigma <= 2.2pt:
+    // covers default Notification (1.31pt) & Folder (1.31pt) with ZERO offscreen blur passes,
+    // ZERO scratch texture allocations, ZERO completion handlers, and ZERO 1/4-res blockiness.
+    // Heavy blur slider values (> 2.2pt) automatically use crisp half-res 2-pass Gaussian.
+    static constexpr float kSinglePassMaxSigmaPt = 2.20f;
+    const float rawBlurPt = (profile == LGProfileNotification)
+        ? LGPrefsBlurSigmaPt(&activePrefs)
+        : LGPrefsFolderBlurSigmaPt(&activePrefs);
+    const float effectiveSigmaPt = rawBlurPt * fminf(fmaxf(kTintSpectrum * 2.0f, 0.0f), 1.0f);
+    const bool profileWantsBlur = (profile == LGProfileNotification)
+        ? (effectiveSigmaPt > 0.01f && (activePrefs.blurOpacity > 0 || activePrefs.edgeBlurOpacity > 0))
+        : (effectiveSigmaPt > 0.01f);
+    const bool useSinglePassBlur = !tinyClipSliver && profileWantsBlur && (effectiveSigmaPt <= kSinglePassMaxSigmaPt);
+    const bool wantTwoPassBlur = !tinyClipSliver && profileWantsBlur && (effectiveSigmaPt > kSinglePassMaxSigmaPt);
+
+    // Crisp half-res blur (never 1/4-res blocky mosaic) when user selects heavy blur > 2.2pt.
+    const NSUInteger blurW = (cropW >= 32u) ? ((cropW + 1u) / 2u) : cropW;
+    const NSUInteger blurH = (cropH >= 32u) ? ((cropH + 1u) / 2u) : cropH;
     const float blurScaleX = (float)blurW / (float)cropW;
     const float blurScaleY = (float)blurH / (float)cropH;
     const float blurPixelsPerPoint = pixelsPerPoint * 0.5f * (blurScaleX + blurScaleY);
-
-    LGGlassPrefs activePrefs = prefs ? *prefs : LGDefaultPrefs();
-    LGSanitizePrefs(&activePrefs);
 
     const MTLPixelFormat destFormat = destinationTexture.pixelFormat;
     const MTLPixelFormat scratchFormat = MTLPixelFormatBGRA8Unorm;
@@ -971,10 +1016,36 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
     id<MTLTexture> scratchA = nil;
     id<MTLTexture> coarseTex = nil;
     uint64_t ownedEntryId = 0;
-    RenderUniformSet uniforms{};
+    const RenderUniformSet *uniformsPtr = nullptr;
+    RenderUniformSet uniformsCopy{};
     bool needsBlur = false;
 
-    {
+    const LGRenderUniformKey uKey{profile, fullW, fullH, radiusPt, pixelsPerPoint,
+                                  wantTwoPassBlur ? blurPixelsPerPoint : 0.0f,
+                                  isDark, continuousCapsule, activePrefs};
+
+    // Lock-free steady-state 120Hz fast path for single-pass renders (default Notification & Folder):
+    // zero gRenderLock acquisition, zero scratch texture checkout, zero completion handler allocation.
+    TLRenderFastCache *tl = ThreadLocalRenderFastCache();
+    const uint64_t curEpoch = gRendererEpoch.load(std::memory_order_acquire);
+    const uintptr_t devKey = (uintptr_t)(__bridge void *)device;
+    const uintptr_t libKey = (uintptr_t)(__bridge void *)explicitLibrary;
+    const bool tlHit = !wantTwoPassBlur &&
+                       (tl->epoch == curEpoch) &&
+                       (tl->deviceKey == devKey) &&
+                       (tl->explicitLibKey == libKey) &&
+                       (tl->scratchFormat == scratchFormat) &&
+                       (tl->destFormat == destFormat) &&
+                       tl->quadBuffer && tl->zeroMergeBuffer && tl->clearTex &&
+                       tl->pipes.compositeNotif && tl->pipes.compositeFolder;
+    if (tlHit) {
+        pipes = tl->pipes;
+        quadBuffer = tl->quadBuffer;
+        zeroMergeBuffer = tl->zeroMergeBuffer;
+        clearTex = tl->clearTex;
+        uniformsPtr = &tl->uniforms.get(uKey, BuildRenderUniformSet);
+        needsBlur = false;
+    } else {
         ScopedUnfairLock guard(&gRenderLock);
         ResetDeviceCacheLocked(device);
         id<MTLLibrary> library = EnsureLibraryLocked(device, explicitLibrary);
@@ -985,13 +1056,26 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
         if (!quadBuffer || !zeroMergeBuffer || !clearTex) return NO;
         if (!EnsurePipelinesLocked(device, library, scratchFormat, destFormat, &pipes)) return NO;
 
-        LGRenderUniformKey uKey{profile, fullW, fullH, radiusPt, pixelsPerPoint, blurPixelsPerPoint,
-                                isDark, continuousCapsule, activePrefs};
-        uniforms = gUniformCache.get(uKey, BuildRenderUniformSet);
-        needsBlur = !tinyClipSliver && (uniforms.coarseRadius > 0);
+        uniformsCopy = gUniformCache.get(uKey, BuildRenderUniformSet);
+        uniformsPtr = &uniformsCopy;
+        needsBlur = wantTwoPassBlur && (uniformsCopy.coarseRadius > 0);
+
+        const uint64_t postEpoch = gRendererEpoch.load(std::memory_order_acquire);
+        if (tl->epoch != postEpoch || tl->deviceKey != devKey || tl->explicitLibKey != libKey) {
+            tl->uniforms.clear();
+        }
+        tl->epoch = postEpoch;
+        tl->deviceKey = devKey;
+        tl->explicitLibKey = libKey;
+        tl->scratchFormat = scratchFormat;
+        tl->destFormat = destFormat;
+        tl->pipes = pipes;
+        tl->quadBuffer = quadBuffer;
+        tl->zeroMergeBuffer = zeroMergeBuffer;
+        tl->clearTex = clearTex;
 
         if (needsBlur) {
-            coarseWeights = WeightsBufferLocked(device, uniforms.coarseRadius, uniforms.coarseSigma, &coarsePairCount);
+            coarseWeights = WeightsBufferLocked(device, uniformsCopy.coarseRadius, uniformsCopy.coarseSigma, &coarsePairCount);
             if (!coarseWeights) return NO;
 
             if (gActiveCmdScratch) {
@@ -1075,6 +1159,17 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
         blurBounds = simd_make_float4(bMinU, bMinV, fmaxf(bMaxU, bMinU), fmaxf(bMaxV, bMinV));
         tex0 = sourceTexture;
         tex3 = coarseTex;
+    } else if (useSinglePassBlur) {
+        const float coarseSigmaPt = hypotf(effectiveSigmaPt * kClearCoarseShare, kBlurSoftnessPt);
+        // Clamp step to <= 1.55 source texels so 9-tap hardware-bilinear kernels overlap smoothly
+        // with zero 3x3 ghosting/ringing on thin wallpaper details or text.
+        const float blurStepPx = fminf(fmaxf(coarseSigmaPt * pixelsPerPoint * 0.72f, 0.65f), 1.55f);
+        blurRect = simd_make_float4(blurStepPx / (float)origSrcW,
+                                    blurStepPx / (float)origSrcH,
+                                    0.0f, 0.0f);
+        blurBounds = srcBounds;
+        tex0 = sourceTexture;
+        tex3 = sourceTexture;
     } else {
         blurRect = simd_make_float4(srcU0, srcV0, srcUSpan, srcVSpan);
         blurBounds = srcBounds;
@@ -1082,7 +1177,8 @@ BOOL LGTheseusRenderMappedForProfile(LGGlassProfile profile,
         tex3 = sourceTexture;
     }
 
-    LGTheseusGlassParams params = uniforms.glass;
+    LGTheseusGlassParams params = uniformsPtr->glass;
+    params.glassBlur.w = needsBlur ? 1.0f : (useSinglePassBlur ? 2.0f : 0.0f);
     params.flexBigRed = simd_make_float4(srcU0, srcV0, srcUSpan, srcVSpan);
     params.flexBigGreen = srcBounds;
     params.lens26Red0 = blurRect;
@@ -1222,6 +1318,7 @@ BOOL LGTheseusRenderDockToDestinationWithPrefs(id<MTLDevice> device,
 
 void LGTheseusRendererShutdown(void) {
     ScopedUnfairLock guard(&gRenderLock);
+    gRendererEpoch.fetch_add(1, std::memory_order_release);
     gDevice = nil;
     gEmbeddedLibrary = nil;
     gEmbeddedAttempted = false;

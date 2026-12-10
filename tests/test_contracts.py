@@ -15,7 +15,7 @@ def main():
     ctrl = dict(line.split(': ', 1) for line in (P / 'control').read_text().splitlines() if ': ' in line)
     assert ctrl['Package'] == 'com.ning.liquidglass27'
     assert ctrl['Name'] == 'LiquidGlass 27'
-    assert ctrl['Version'] == '0.1.5'
+    assert ctrl['Version'] == '0.1.6'
     assert ctrl['Author'] == 'Ning' and ctrl['Maintainer'] == 'Ning'
     conflicts = {c.strip() for c in ctrl['Conflicts'].split(',')}
     for old in ('com.ning.liquidnotification', 'com.ning.notificationplatterglass',
@@ -24,7 +24,7 @@ def main():
 
     cfg = json.loads((P / 'packaging/config.json').read_text())
     assert cfg['package'] == 'com.ning.liquidglass27'
-    assert cfg['version'] == '0.1.5'
+    assert cfg['version'] == '0.1.6'
     assert cfg['author'] == 'Ning' and cfg['maintainer'] == 'Ning'
 
     # Filter plists
@@ -63,7 +63,7 @@ def main():
             all_slider_keys.add(key)
     assert len(all_slider_keys) == 42
     info_plist = plistlib.loads((P / 'prefs/Resources/Info.plist').read_bytes())
-    assert info_plist['CFBundleShortVersionString'] == '0.1.5'
+    assert info_plist['CFBundleShortVersionString'] == '0.1.6'
     assert info_plist['NSPrincipalClass'] == 'LGPrefsController'
     assert 'NSMutableArray *_specifiers' not in prefs_mm
     assert '[self valueForKey:@"_specifiers"]' in prefs_mm
@@ -96,11 +96,14 @@ def main():
     assert 'LNUpdateViewportCulling' not in nh, 'Regression: per-scroll viewport culling causes flicker/stutter'
     assert '"isGrouped"' not in nh, 'Regression: gating stack detection on isGrouped breaks multi-app Lock Screen Stack mode'
     assert 'CGRectInset(_rearCutoutRect, 0.5, 0.5)' not in npv, 'Regression: shrinking cutout hole leaks rear fill into front card backdrop'
-    assert 'LNRefreshStackListNow' in nh, 'Missing synchronous stack refresh to prevent 1-frame whiteout flash'
+    assert 'LNRefreshStackListNow' not in nh, 'Regression: synchronous LNRefreshStackListNow causes 120Hz scroll stutter'
+    assert 'LNIsActionControlView' in nh, 'Missing O(1) Class pointer filter in LNMaterialLayout'
+    assert 'anyVertOverlap' in nh, 'Missing O(N) disjoint pre-check in LNRefreshStackList'
+    assert 'LGNotifSetIfChanged(layer, @"reducesCaptureBitDepth", @NO);' in npv, 'Regression: reducesCaptureBitDepth=@YES forces 5-bit BGR5A1 banding!'
     assert 'LGRefreshAllTrackedActionGlass' in nag and 'LGRefreshAllTrackedActionGlass' in nh
     assert '@selector(setEnabled:)' in nag, 'Missing setEnabled: hook on CSQuickActionsButton'
 
-    # Folder 0.1.16 + independent prefs + low-power 0.5x/32-bit capture guards
+    # Folder 0.1.6: 10-bit BGRA10_XR (zero 5-bit BGR5A1) + tiered 0.667x/0.5x + single-pass blur
     fm = (P / 'src/LGFolderModule.mm').read_text()
     assert 'LGSmallFolderBackdropView' in fm
     assert 'SBHLibraryCategoryPodBackgroundView' in fm
@@ -111,11 +114,12 @@ def main():
     assert '@"layerUsesCoreImageFilters"' in fm and '@"windowServerAware"' in fm
     assert 'incomingIsStockOrNil' in fm, 'Missing small-folder anti-detach guard in LGSmallSetBgViewHook'
     assert 'NSBundleDidLoadNotification' in fm, 'Missing lazy bundle load hook retry for App Library'
-    assert 'LGFolderSetIfChanged(layer, @"scale", @0.5);' in fm, 'Folder must use 0.5x low-power capture scale'
-    assert 'LGFolderSetIfChanged(layer, @"reducesCaptureBitDepth", @YES);' in fm, 'Folder must use 32-bit reduced bit depth'
+    assert 'LGFolderSetIfChanged(layer, @"reducesCaptureBitDepth", @NO);' in fm, 'Regression: reducesCaptureBitDepth=@YES forces 5-bit BGR5A1 banding!'
+    assert 'lock.targetReducesBitDepth = NO;' in fm, 'Folder lock must keep 10-bit capture bit depth'
+    assert 'LGIsSmallFolderView(view) ? (2.0 / 3.0) : 0.5' in fm, 'Folder must use tiered 0.667x small / 0.5x large scale'
     assert 'binding.cachedRefreshVariant == gLGFolderRefreshVariant' in fm, 'Folder must have O(1) steady-state fast path'
 
-    # Dock 0.1.32 + independent prefs + low-power 0.75x/32-bit capture guards
+    # Dock 0.1.6: native 1.0x 10-bit BGRA10_XR single-pass (matches standalone dock27 0.1.32)
     dm = (P / 'src/LGDockModule.mm').read_text()
     assert 'LGDockAppearanceBegin' in dm
     assert 'SBDockView' in dm and 'SBFloatingDockPlatterView' in dm
@@ -124,8 +128,8 @@ def main():
     assert 'inputNormalizeEdges' not in dm and 'inputHardEdges' not in dm
     assert '@"layerUsesCoreImageFilters"' in dm and '@"windowServerAware"' in dm
     assert '[layer setValue:@YES forKey:@"ignoresScreenClip"]' in dm, 'Dock must keep ignoresScreenClip=@YES'
-    assert '[layer setValue:@0.75 forKey:@"scale"]' in dm, 'Dock must use 0.75x capture scale'
-    assert '[layer setValue:@YES forKey:@"reducesCaptureBitDepth"]' in dm, 'Dock must use 32-bit reduced bit depth'
+    assert '[layer setValue:@1.0 forKey:@"scale"]' in dm, 'Dock must use native 1.0x capture scale'
+    assert '[layer setValue:@NO forKey:@"reducesCaptureBitDepth"]' in dm, 'Regression: reducesCaptureBitDepth=@YES forces 5-bit BGR5A1 banding!'
     assert 'kHasDirectEnabled' in dm, 'Dock must re-verify enabled==YES on backdrop layer'
 
     # Unified renderer & backboard guards
@@ -133,7 +137,12 @@ def main():
     bbr = (P / 'backboard/LGBackboardRender.mm').read_text()
     assert 'LGTheseusComputeLinearBlurTaps' in rend
     assert 'EncodeCropPass(' not in rend
-    assert 'detailTex' not in rend, 'Folder must use unified 2-pass blur without 3rd detailTex scratch'
+    assert 'detailTex' not in rend, 'Folder must use unified blur without 3rd detailTex scratch'
+    assert 'useSinglePassBlur' in rend and 'kSinglePassMaxSigmaPt' in rend, 'Missing single-pass in-shader blur dispatch'
+    assert '1.55f' in rend, 'Single-pass blur step must be clamped <= 1.55px for zero ghosting'
+    assert 'ThreadLocalRenderFastCache' in rend, 'Missing lock-free thread-local renderer fast cache'
+    assert 'notify_register_dispatch(name,' in bbr, 'Backboard slot geometry must use push dispatch (zero per-frame notify_check)'
+    assert 'notify_check(' not in bbr, 'Regression: per-frame notify_check syscall in backboardd render thread'
     assert 'compositeNotif' in rend and 'compositeFolder' in rend and 'compositeDock' in rend
     assert 'BuildPipeline(device, vert, fragDock, destFormat, NO)' in rend, 'Dock pipeline must disable blending for DontCare safety'
     assert 'LGPrefsDockInnerShadow' in rend
@@ -171,7 +180,7 @@ def main():
     assert 'push:' not in wf and 'pull_request:' not in wf
     assert 'macos-15-intel' in wf
 
-    print('CONTRACTS OK: LiquidGlass 27 0.1.5 unified single-engine invariants verified')
+    print('CONTRACTS OK: LiquidGlass 27 0.1.6 unified single-engine invariants verified')
 
 
 if __name__ == '__main__':

@@ -156,14 +156,54 @@ static inline float2 lgMapSubrectUV(float2 uv, float4 uvRect, float4 uvClamp) {
     return clamp(uvRect.xy + uv * uvRect.zw, uvClamp.xy, uvClamp.zw);
 }
 
+static inline float3 lgSinglePassBlur9(texture2d<half, access::sample> tex,
+                                       sampler smp,
+                                       float2 suv,
+                                       float2 stepUV,
+                                       float4 uvClamp) {
+    // Separable 2D 9-tap hardware-bilinear Gaussian (w0=0.28, w1=0.36 -> wc=0.0784, wa=0.1008, wd=0.1296).
+    // Step is clamped <= 1.55 source texels so bilinear kernels overlap seamlessly with zero ghosting,
+    // zero offscreen passes, zero scratch textures, and zero DRAM tile round-trips.
+    float3 c  = float3(tex.sample(smp, suv).rgb) * 0.0784f;
+    float3 a0 = float3(tex.sample(smp, clamp(suv + float2( stepUV.x, 0.0f), uvClamp.xy, uvClamp.zw)).rgb);
+    float3 a1 = float3(tex.sample(smp, clamp(suv + float2(-stepUV.x, 0.0f), uvClamp.xy, uvClamp.zw)).rgb);
+    float3 a2 = float3(tex.sample(smp, clamp(suv + float2(0.0f,  stepUV.y), uvClamp.xy, uvClamp.zw)).rgb);
+    float3 a3 = float3(tex.sample(smp, clamp(suv + float2(0.0f, -stepUV.y), uvClamp.xy, uvClamp.zw)).rgb);
+    float3 d0 = float3(tex.sample(smp, clamp(suv + float2( stepUV.x,  stepUV.y), uvClamp.xy, uvClamp.zw)).rgb);
+    float3 d1 = float3(tex.sample(smp, clamp(suv + float2(-stepUV.x,  stepUV.y), uvClamp.xy, uvClamp.zw)).rgb);
+    float3 d2 = float3(tex.sample(smp, clamp(suv + float2( stepUV.x, -stepUV.y), uvClamp.xy, uvClamp.zw)).rgb);
+    float3 d3 = float3(tex.sample(smp, clamp(suv + float2(-stepUV.x, -stepUV.y), uvClamp.xy, uvClamp.zw)).rgb);
+    return c + (a0 + a1 + a2 + a3) * 0.1008f + (d0 + d1 + d2 + d3) * 0.1296f;
+}
+
 static inline float3 lgNotifFrostSample(float2 uv, float2 fillUV, float depth, float pointPx,
                                         texture2d<half, access::sample> sourceTexture,
                                         texture2d<half, access::sample> wideBlur,
                                         texture2d<half, access::sample> wideFill,
                                         sampler textureSampler, constant GlassParams& params,
-                                        bool filled = true) {
+                                        bool filled = true, bool crispPrism = false) {
     float3 tap;
-    if (params.glassBlur.w > 0.5) {
+    if (params.glassBlur.w > 1.5f) {
+        // Single-pass in-shader hardware-bilinear Gaussian (default for blurSigma <= 2.2pt):
+        // Edge dispersion prism band samples crisp sourceTexture directly (3-6 taps instead of 30 taps).
+        float2 suv = lgMapSubrectUV(uv, params.flexBigRed, params.flexBigGreen);
+        if (crispPrism) {
+            tap = float3(sourceTexture.sample(textureSampler, suv).rgb);
+        } else {
+            float radiusShare = (depth < 0.0)
+                ? GLASS_BLUR_OUTSIDE_SHARE
+                : (depth < pointPx)
+                ? mix(params.glassBlurOpacity.z, params.glassBlurOpacity.y, depth / pointPx)
+                : mix(params.glassBlurOpacity.y, params.glassBlurOpacity.x,
+                      clamp((depth - pointPx) / max(params.glassBlurOpacity.w - pointPx, 1.0), 0.0, 1.0));
+            float2 stepUV = params.lens26Red0.xy * clamp(radiusShare, 0.0f, 1.0f);
+            if (stepUV.x + stepUV.y <= 1e-6f) {
+                tap = float3(sourceTexture.sample(textureSampler, suv).rgb);
+            } else {
+                tap = lgSinglePassBlur9(sourceTexture, textureSampler, suv, stepUV, params.flexBigGreen);
+            }
+        }
+    } else if (params.glassBlur.w > 0.5) {
         float radiusShare = (depth < 0.0)
             ? GLASS_BLUR_OUTSIDE_SHARE
             : (depth < pointPx)
@@ -495,8 +535,12 @@ FRAG_ENTRY_AFTER = '''    constexpr sampler textureSampler(
         float glowWidthScale = (params.lens26Blue0.x > 0.01f) ? params.lens26Blue0.x : 1.0f;
         float glowHeight = GLASS_GLOW_HEIGHT_PT * px * glowWidthScale;
         bool needRimData = (-rimD) < (glowHeight + 1.5f);
+        // Tightened from 140px (which was > card half-height and disabled interior short-circuit!)
+        // to 68px (~22.6pt @3x where soft-shade contribution < 0.25/255), skipping bottom mid-span.
+        float depth3xCheck = max(-rimD, 0.0f) * clamp(3.0f / px, 0.75f, 4.0f);
+        bool inBottomMidSpan = (pixelPos.y > center.y) && (abs(pixelPos.x - center.x) < max(halfSize.x - 24.0f * px, 0.0f));
         bool needNotifSoftShade = LG_PROFILE_NOTIF && (params.flexBigBlue.w > 0.0001f) &&
-                                  (max(-rimD, 0.0f) * clamp(3.0f / px, 0.75f, 4.0f) < 140.0f);
+                                  (depth3xCheck < 68.0f) && !inBottomMidSpan;
 
         float2 warpHalf = max(halfSize - float2(max(params.chainWarp.z, 0.0)), float2(1.0));
         float frameDist = isCapsule
@@ -558,14 +602,14 @@ FRAG_ENTRY_AFTER = '''    constexpr sampler textureSampler(
                 float2 z = q - ng * qInner;
                 float2 zuv = in.texCoord + (z - pixelPos) * toUV;
                 float3 tap = lgNotifFrostSample(zuv, in.texCoord, max(qdq + qInner, 0.0), px,
-                                                sourceTexture, wideBlur, wideFill, textureSampler, params, true);
+                                                sourceTexture, wideBlur, wideFill, textureSampler, params, true, true);
                 if (qOuterActive) {
                     float outerShare = params.glassOuter.z * clamp((params.glassOuter.w - qdq) / outerSpan, 0.0, 1.0);
                     if (outerShare > 0.0) {
                         float outerOff = params.glassOuter.x * chainFalloff(qdq / outerH);
                         float2 zouv = in.texCoord + (q + ng * outerOff - pixelPos) * toUV;
                         float3 outer = lgNotifFrostSample(zouv, in.texCoord, qdq - outerOff, px,
-                                                          sourceTexture, wideBlur, wideFill, textureSampler, params, false);
+                                                          sourceTexture, wideBlur, wideFill, textureSampler, params, false, true);
                         tap = mix(tap, outer, outerShare);
                     }
                 }

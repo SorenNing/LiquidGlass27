@@ -231,13 +231,11 @@ static inline void LGMapLightAngleSinCos(uint8_t v, float *outSin, float *outCos
     if (outCos) *outCos = cosf(rad);
 }
 
-// --- Notification Optical Mappings (iOS 27.3 LockScreenNotificationsRecipe calibrated at v == 50) ---
-// Derived from Apple iOS 27.3 (24C5058a) DesignLibrary.framework:
-//   LockScreenNotificationsRecipe = ClearSpec + LockScreenControls.Modifier + Notif.Modifier
-//   blurRadius = 3.0pt (sigma = 1.50pt), face black = 0.075, white = 1.15, sat = 1.06,
-//   innerAmount = 0.50 * shortSide, innerHeight = 0.18 * shortSide, refined specular glow.
+// --- Notification Optical Mappings (0.1.6 crystal-clear liquid glass calibrated at v == 50) ---
+// Balanced iOS 27.3 clarity & rich optical refraction: restores crisp 0.1.5 standalone
+// prism depth and bright rim highlights while eliminating milky haze on dark/stacked cards.
 static inline float LGPrefsBlurSigmaPt(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->blurStrength, 0.0f, 1.50f, 5.24f);
+    return LGMapSlider3(p->blurStrength, 0.0f, 1.31f, 5.24f);
 }
 static inline float LGPrefsBlurOpacityCenter(const LGGlassPrefs *p) {
     return LGMapSlider3(p->blurOpacity, 0.0f, 1.0f, 1.0f);
@@ -255,7 +253,7 @@ static inline float LGPrefsInnerRefractionHeightScale(const LGGlassPrefs *p) {
     return LGMapSlider3(p->innerRefractionHeight, 0.30f, 1.0f, 2.50f);
 }
 static inline float LGPrefsOuterRefractionShare(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->outerRefraction, 0.0f, 0.10f, 0.50f);
+    return LGMapSlider3(p->outerRefraction, 0.0f, 0.12f, 0.55f);
 }
 static inline float LGPrefsOuterRefractionScale(const LGGlassPrefs *p) {
     return LGMapSlider3(p->outerRefraction, 0.0f, 1.0f, 2.0f);
@@ -264,16 +262,16 @@ static inline float LGPrefsOuterThicknessScale(const LGGlassPrefs *p) {
     return LGMapSlider3(p->outerRefractionThickness, 0.40f, 1.0f, 2.20f);
 }
 static inline float LGPrefsEdgeWidthPt(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->edgeWidth, 2.0f, 8.0f, 18.0f);
+    return LGMapSlider3(p->edgeWidth, 2.0f, 9.5f, 18.0f);
 }
 static inline float LGPrefsChromaticSplitPt(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->chromaticSpread, 0.0f, 1.10f, 7.0f);
+    return LGMapSlider3(p->chromaticSpread, 0.0f, 1.45f, 8.0f);
 }
 static inline float LGPrefsChromaticBandPt(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->chromaticBand, 3.0f, 7.0f, 22.0f);
+    return LGMapSlider3(p->chromaticBand, 3.0f, 8.5f, 24.0f);
 }
 static inline float LGPrefsChromaticFadePt(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->chromaticBand, 1.0f, 2.5f, 7.5f);
+    return LGMapSlider3(p->chromaticBand, 1.0f, 2.8f, 8.0f);
 }
 static inline float LGPrefsGlassVisibilityBlend(const LGGlassPrefs *p) {
     if (p->glassOpacity <= 50u) {
@@ -286,16 +284,16 @@ static inline float LGPrefsGlassExtraPresenceAlpha(const LGGlassPrefs *p) {
     return ((float)(p->glassOpacity - 50u) / 50.0f) * 0.22f;
 }
 static inline float LGPrefsFaceBlackLift(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->faceLift, 0.0f, 0.075f, 0.26f);
+    return LGMapSlider3(p->faceLift, 0.0f, 0.098f, 0.28f);
 }
 static inline float LGPrefsFaceWhiteGain(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->faceLift, 0.90f, 1.15f, 1.30f);
+    return LGMapSlider3(p->faceLift, 0.90f, 1.10f, 1.26f);
 }
 static inline float LGPrefsLuminanceLift(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->faceLift, 0.0f, 19.0f / 255.0f, 64.0f / 255.0f);
+    return LGMapSlider3(p->faceLift, 0.0f, 25.0f / 255.0f, 64.0f / 255.0f);
 }
 static inline float LGPrefsColorSaturation(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->colorSaturation, 0.0f, 1.06f, 1.85f);
+    return LGMapSlider3(p->colorSaturation, 0.0f, 1.08f, 1.85f);
 }
 static inline void LGPrefsFaceFillRGBA(const LGGlassPrefs *p,
                                        bool isDark,
@@ -337,26 +335,26 @@ static inline void LGPrefsFaceFillRGBA(const LGGlassPrefs *p,
     *outR = r; *outG = g; *outB = b; *outA = a;
 }
 static inline float LGPrefsEdgeGlowGain(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->edgeGlowStrength, 0.0f, 0.85f, 2.40f);
+    return LGMapSlider3(p->edgeGlowStrength, 0.0f, 1.22f, 2.80f);
 }
 static inline float LGPrefsEdgeGlowMix(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->edgeGlowStrength, 0.0f, 0.72f, 1.0f);
+    return LGMapSlider3(p->edgeGlowStrength, 0.0f, 0.80f, 1.0f);
 }
 static inline float LGPrefsEdgeGlowWidthScale(const LGGlassPrefs *p) {
     float thickFactor = 1.0f + (LGPrefsGlassThicknessScale(p) - 1.0f) * 0.45f;
-    return fminf(fmaxf(LGMapSlider3(p->edgeGlowWidth, 0.35f, 0.72f, 2.40f) * thickFactor, 0.25f), 3.20f);
+    return fminf(fmaxf(LGMapSlider3(p->edgeGlowWidth, 0.35f, 0.95f, 2.60f) * thickFactor, 0.25f), 3.20f);
 }
 static inline float LGPrefsHighlightGain(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->highlightBoost, 0.40f, 1.12f, 2.20f);
+    return LGMapSlider3(p->highlightBoost, 0.40f, 1.24f, 2.40f);
 }
 static inline float LGPrefsHighlightBias(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->highlightBoost, 0.0f, 0.14f, 0.42f);
+    return LGMapSlider3(p->highlightBoost, 0.0f, 0.19f, 0.45f);
 }
 static inline float LGPrefsEdgeDarkGain(const LGGlassPrefs *p) {
     return LGMapSlider3(p->edgeDarkStrength, 0.0f, 1.0f, 2.5f);
 }
 static inline float LGPrefsInnerSoftShadeGain(const LGGlassPrefs *p) {
-    return LGMapSlider3(p->innerSoftShade, 0.0f, 0.70f, 2.2f);
+    return LGMapSlider3(p->innerSoftShade, 0.0f, 0.90f, 2.5f);
 }
 static inline float LGPrefsRearStackOpacityScale(const LGGlassPrefs *p) {
     return LGMapSlider3(p->rearStackOpacity, 0.0f, 1.0f, 2.5f);
@@ -365,11 +363,11 @@ static inline float LGPrefsRearStackBorderScale(const LGGlassPrefs *p) {
     return LGMapSlider3(p->rearStackBorder, 0.0f, 1.0f, 2.5f);
 }
 static inline float LGPrefsRearStackFillAlpha(const LGGlassPrefs *p, bool isDark) {
-    float base = isDark ? 0.14f : 0.11f;
+    float base = isDark ? 0.17f : 0.15f;
     return fminf(base * LGPrefsRearStackOpacityScale(p), 0.90f);
 }
 static inline float LGPrefsRearStackBorderAlpha(const LGGlassPrefs *p, bool isDark) {
-    float base = isDark ? 0.26f : 0.30f;
+    float base = isDark ? 0.24f : 0.28f;
     return fminf(base * LGPrefsRearStackBorderScale(p), 0.95f);
 }
 static inline float LGPrefsShadowOpacity(const LGGlassPrefs *p) {

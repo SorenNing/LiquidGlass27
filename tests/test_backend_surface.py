@@ -48,27 +48,29 @@ int main(void) {
         LGGlassPrefs p = LGDefaultPrefs();
         assert(p.version == LG_PREFS_VERSION);
         assert(p.enableNotification == 1 && p.enableFolder == 1 && p.enableDock == 1);
-        // Notification defaults == iOS 27.3 LockScreenNotificationsRecipe calibrated
-        assert(fabsf(LGPrefsBlurSigmaPt(&p) - 1.50f) < 1e-4f);
-        assert(fabsf(LGPrefsEdgeWidthPt(&p) - 8.0f) < 1e-4f);
-        assert(fabsf(LGPrefsFaceBlackLift(&p) - 0.075f) < 1e-4f);
-        assert(fabsf(LGPrefsFaceWhiteGain(&p) - 1.15f) < 1e-4f);
-        assert(fabsf(LGPrefsEdgeGlowGain(&p) - 0.85f) < 1e-4f);
-        assert(fabsf(LGPrefsEdgeGlowMix(&p) - 0.72f) < 1e-4f);
-        assert(fabsf(LGPrefsEdgeGlowWidthScale(&p) - 0.72f) < 1e-4f);
-        assert(fabsf(LGPrefsHighlightGain(&p) - 1.12f) < 1e-4f);
-        assert(fabsf(LGPrefsHighlightBias(&p) - 0.14f) < 1e-4f);
-        assert(fabsf(LGPrefsInnerSoftShadeGain(&p) - 0.70f) < 1e-4f);
+        // Notification defaults == 0.1.6 crystal-clear liquid glass calibrated
+        assert(fabsf(LGPrefsBlurSigmaPt(&p) - 1.31f) < 1e-4f);
+        assert(fabsf(LGPrefsEdgeWidthPt(&p) - 9.5f) < 1e-4f);
+        assert(fabsf(LGPrefsFaceBlackLift(&p) - 0.098f) < 1e-4f);
+        assert(fabsf(LGPrefsFaceWhiteGain(&p) - 1.10f) < 1e-4f);
+        assert(fabsf(LGPrefsEdgeGlowGain(&p) - 1.22f) < 1e-4f);
+        assert(fabsf(LGPrefsEdgeGlowMix(&p) - 0.80f) < 1e-4f);
+        assert(fabsf(LGPrefsEdgeGlowWidthScale(&p) - 0.95f) < 1e-4f);
+        assert(fabsf(LGPrefsHighlightGain(&p) - 1.24f) < 1e-4f);
+        assert(fabsf(LGPrefsHighlightBias(&p) - 0.19f) < 1e-4f);
+        assert(fabsf(LGPrefsInnerSoftShadeGain(&p) - 0.90f) < 1e-4f);
         assert(fabsf(LGPrefsShadowOpacity(&p) - 0.022f) < 1e-5f);
         assert(fabsf(LGPrefsShadowRadiusPt(&p) - 4.0f) < 1e-4f);
         assert(fabsf(LGPrefsShadowOffsetYPt(&p) - 6.0f) < 1e-4f);
         assert(fabsf(LGPrefsGlassThicknessScale(&p) - 1.0f) < 1e-5f);
-        assert(fabsf(LGPrefsChromaticSplitPt(&p) - 1.10f) < 1e-4f);
-        assert(fabsf(LGPrefsChromaticBandPt(&p) - 7.0f) < 1e-4f);
+        assert(fabsf(LGPrefsChromaticSplitPt(&p) - 1.45f) < 1e-4f);
+        assert(fabsf(LGPrefsChromaticBandPt(&p) - 8.5f) < 1e-4f);
         assert(fabsf(LGPrefsGlassVisibilityBlend(&p) - 1.0f) < 1e-5f);
         assert(fabsf(LGPrefsRearStackOpacityScale(&p) - 1.0f) < 1e-5f);
-        assert(fabsf(LGPrefsRearStackFillAlpha(&p, false) - 0.11f) < 1e-4f);
-        assert(fabsf(LGPrefsRearStackFillAlpha(&p, true) - 0.14f) < 1e-4f);
+        assert(fabsf(LGPrefsRearStackFillAlpha(&p, false) - 0.15f) < 1e-4f);
+        assert(fabsf(LGPrefsRearStackFillAlpha(&p, true) - 0.17f) < 1e-4f);
+        assert(fabsf(LGPrefsRearStackBorderAlpha(&p, false) - 0.28f) < 1e-4f);
+        assert(fabsf(LGPrefsRearStackBorderAlpha(&p, true) - 0.24f) < 1e-4f);
         // Folder defaults == 0.1.3 parity
         assert(fabsf(LGPrefsFolderThicknessScale(&p) - 1.0f) < 1e-5f);
         assert(fabsf(LGPrefsFolderBlurSigmaPt(&p) - 1.31f) < 1e-4f);

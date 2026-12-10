@@ -101,13 +101,15 @@ static BOOL LGNotifApplyBackdropFilter(LGNotifBinding *binding, NSString *name, 
     @try {
         if (binding.needsConfigSync) {
             LGNotifSetIfChanged(layer, @"enabled", @YES);
-            // Low-power 0.5x capture + 32-bit BGRA8Unorm (4x fewer shaded pixels, native @3x text & corners)
+            // Full 10-bit BGRA10_XR capture (reducesCaptureBitDepth=@NO eliminates 5-bit BGR5A1 banding)
+            // at 0.5x scale (1.5 px/pt — 2x sharper than Apple's 0.25x platters recipe, 75% fewer pixels
+            // than 1.0x) paired with zero-ghosting single-pass 9-tap Gaussian.
             LGNotifSetIfChanged(layer, @"scale", @0.5);
             LGNotifSetIfChanged(layer, @"ignoresScreenClip", @NO);
             LGNotifSetIfChanged(layer, @"marginWidth", @0.0);
             LGNotifSetIfChanged(layer, @"zoom", @0.0);
             LGNotifSetIfChanged(layer, @"allowsInPlaceFiltering", @NO);
-            LGNotifSetIfChanged(layer, @"reducesCaptureBitDepth", @YES);
+            LGNotifSetIfChanged(layer, @"reducesCaptureBitDepth", @NO);
             LGNotifSetIfChanged(layer, @"zoomEnabled", @NO);
             LGNotifSetIfChanged(layer, @"usesGlobalGroupNamespace", @NO);
             LGNotifSetIfChanged(layer, @"layerUsesCoreImageFilters", @NO);
@@ -385,7 +387,7 @@ void LGNotificationReloadAllPlatterPrefs(void) {
         lock.recordOriginals = NO;
         lock.suppressVisualStyling = NO;
         lock.targetScale = 0.5;
-        lock.targetReducesBitDepth = YES;
+        lock.targetReducesBitDepth = NO;
         lock.groupNamespace = @"com.ning.liquidglass27.notif";
         LGAttachBackdropLock(_backdropView.layer, lock);
 
@@ -582,14 +584,14 @@ void LGNotificationReloadAllPlatterPrefs(void) {
         [self.layer insertSublayer:_rearStackLayer atIndex:0];
     }
     LGGlassPrefs p = LGCurrentPrefs();
-    // Ultra-sheer iOS 27.3 translucent peeking lip: eliminates milky white slabs
-    // on stacked rear cards while preserving crisp glass edge definition.
+    // Balanced iOS 27.3 translucent peeking lip: eliminates milky white slabs
+    // without looking overly transparent, preserving crisp glass layer separation.
     CGFloat baseFill = (_notificationStackDepth >= 2)
-        ? (isDark ? 0.08 : 0.06)
-        : (isDark ? 0.14 : 0.11);
+        ? (isDark ? 0.11 : 0.09)
+        : (isDark ? 0.17 : 0.15);
     CGFloat baseBorder = (_notificationStackDepth >= 2)
         ? (isDark ? 0.15 : 0.18)
-        : (isDark ? 0.26 : 0.30);
+        : (isDark ? 0.24 : 0.28);
     CGFloat fillAlpha = MIN(baseFill * (CGFloat)LGPrefsRearStackOpacityScale(&p), 0.90);
     CGFloat borderAlpha = MIN(baseBorder * (CGFloat)LGPrefsRearStackBorderScale(&p), 0.95);
     BOOL dirty = _rearStackLayer.hidden ||

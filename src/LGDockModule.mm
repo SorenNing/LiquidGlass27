@@ -155,9 +155,9 @@ static UIView *LGDockBackground(UIView *dock) {
             [layer setValue:_groupName forKey:@"groupName"];
             [layer setValue:@"com.ning.liquidglass27.dock" forKey:@"groupNamespace"];
             [layer setValue:@YES forKey:@"ignoresScreenClip"];
-            // Low-power 0.75x capture + 32-bit BGRA8Unorm (~72% lower Dock GPU bandwidth, crisp 2.25x zero-blur refraction)
-            [layer setValue:@0.75 forKey:@"scale"];
-            [layer setValue:@YES forKey:@"reducesCaptureBitDepth"];
+            // Native 1.0x full-resolution capture (matches standalone dock27 0.1.32 @3x clarity).
+            [layer setValue:@1.0 forKey:@"scale"];
+            [layer setValue:@NO forKey:@"reducesCaptureBitDepth"];
             _backdropConfigured = YES;
         } @catch (__unused NSException *ex) {
             _backdropConfigured = NO;

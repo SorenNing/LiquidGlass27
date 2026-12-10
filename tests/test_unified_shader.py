@@ -32,6 +32,9 @@ def main():
         assert 'lgHalfResBackdropClamped' not in text, '25-tap 5x5 backdrop loop must stay removed'
         assert 'if (LG_PROFILE_NOTIF || LG_PROFILE_FOLDER)' in text, 'Missing specialized low-power Notif/Folder fast path'
         assert 'FAST INTERIOR SHORT-CIRCUIT' in text, 'Missing interior fast short-circuit'
+        assert 'lgSinglePassBlur9' in text, 'Missing single-pass 9-tap hardware-bilinear Gaussian'
+        assert 'depth3xCheck < 68.0f' in text, 'Notification interior short-circuit threshold must be tightened to 68px'
+        assert 'crispPrism' in text, 'Edge dispersion prism must use crisp single-tap sampling'
         assert 'float2 lgClipSize = (params.lens26Blue1.z > 0.5)' in text
         assert 'float2 toUV = params.stretchScale / max(lgClipSize, float2(1.0));' in text
         assert 'params.lens26Blue0.x' in text

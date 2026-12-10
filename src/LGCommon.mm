@@ -300,8 +300,7 @@ void LGAttachBackdropLock(CALayer *layer, LGBackdropLock *lock) {
 
 LGBackdropLock *LGBackdropLockForLayer(CALayer *layer) {
     if (!layer) return nil;
-    id obj = objc_getAssociatedObject(layer, &kLGBackdropLockKey);
-    return [obj isKindOfClass:LGBackdropLock.class] ? (LGBackdropLock *)obj : nil;
+    return (__bridge LGBackdropLock *)(__bridge void *)objc_getAssociatedObject(layer, &kLGBackdropLockKey);
 }
 
 static void LGSetFiltersHook(CALayer *layer, SEL cmd, NSArray *filters) {

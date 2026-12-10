@@ -113,7 +113,6 @@ static BOOL LNStackCellDrawsAbove(UIView *front, UIView *rear, UIView *list);
 static void LNRestoreRearStackContent(LNStackRegistration *entry);
 static void LNApplyRearStackContent(LNStackRegistration *entry, LGNotificationPlatterView *overlay, NSUInteger depth);
 static void LNRefreshStackList(UIView *list, LNStackListState *state);
-static void LNRefreshStackListNow(UIView *list);
 static void LNScheduleStackRefresh(UIView *list);
 static void LNUntrackStackOverlay(LGNotificationPlatterView *overlay);
 static void LNTrackStackOverlay(UIView *material, UIView *platter, LGNotificationPlatterView *overlay);
@@ -137,6 +136,7 @@ static void LNSummaryLayout(id self, SEL cmd);
 static void LNSummaryDidMove(id self, SEL cmd);
 static void LNScanHostingTree(UIView *root);
 static void LNHostingLayout(id self, SEL cmd);
+static BOOL LNIsActionControlView(UIView *view);
 static void LNMaterialLayout(id self, SEL cmd);
 static BOOL LNInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original);
 static BOOL LNInstallOneArgObjectMethod(Class cls, SEL selector, IMP replacement, IMP *original);
@@ -624,6 +624,28 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
         ++count;
     }
 
+    // O(N) fast pre-check: when vertical intervals are mutually disjoint (normal expanded
+    // notification list scrolling), skip O(N^2) overlap and LCA checks completely.
+    if (count >= 2 && !state.hasAnyStackedCard) {
+        bool anyVertOverlap = false;
+        for (NSUInteger i = 0; i < count && !anyVertOverlap; ++i) {
+            const double y0 = visibleRects[i].y;
+            const double y1 = y0 + visibleRects[i].height;
+            for (NSUInteger j = i + 1; j < count; ++j) {
+                const double oy0 = visibleRects[j].y;
+                const double oy1 = oy0 + visibleRects[j].height;
+                if (y0 < oy1 - 2.0 && oy0 < y1 - 2.0) {
+                    anyVertOverlap = true;
+                    break;
+                }
+            }
+        }
+        if (!anyVertOverlap) {
+            state.refreshing = NO;
+            return;
+        }
+    }
+
     // Strict geometric + LCA z-order coverage adjudication: a front card with no visible
     // card drawn above and covering it is mathematically guaranteed depth == 0.
     BOOL anyStacked = NO;
@@ -655,13 +677,6 @@ static void LNRefreshStackList(UIView *list, LNStackListState *state) {
     }
     state.hasAnyStackedCard = anyStacked;
     state.refreshing = NO;
-}
-
-static void LNRefreshStackListNow(UIView *list) {
-    if (!list) return;
-    LNStackListState *state = objc_getAssociatedObject(list, LNStackListStateKey);
-    if (!state || !state.cards.count) return;
-    LNRefreshStackList(list, state);
 }
 
 static void LNScheduleStackRefresh(UIView *list) {
@@ -734,7 +749,6 @@ static void LNTrackStackOverlay(UIView *material, UIView *platter, LGNotificatio
     [LNTrackedStackLists addObject:list];
     [state.cards addObject:overlay];
     if (state.cards.count >= 2) {
-        LNRefreshStackListNow(list);
         LNScheduleStackRefresh(list);
     } else if (overlay.notificationStackDepth != 0) {
         LNApplyDepthToEntry(entry, overlay, 0);
@@ -747,11 +761,11 @@ static void LNStackListLayout(id self, SEL cmd) {
     UIView *rootList = LNStackListForCell((UIView *)self);
     if (!rootList) return;
     LNStackListState *state = objc_getAssociatedObject(rootList, LNStackListStateKey);
-    if (!state || state.cards.count < 2) return;
+    if (!state || state.cards.count < 2 || state.refreshPending) return;
+    // Coalesce to async ~30Hz during 120Hz scrolling — never run O(N^2) stack
+    // geometry adjudication synchronously inside layoutSubviews.
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - state.lastRefreshTime >= 0.014) {
-        LNRefreshStackList(rootList, state);
-    } else {
+    if (now - state.lastRefreshTime >= 0.032) {
         LNScheduleStackRefresh(rootList);
     }
 }
@@ -761,7 +775,8 @@ static void LNStackListSetGroupedHook(id self, SEL cmd, BOOL grouped) {
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
     UIView *rootList = LNStackListForCell((UIView *)self);
     if (!rootList) return;
-    LNRefreshStackListNow(rootList);
+    LNStackListState *state = objc_getAssociatedObject(rootList, LNStackListStateKey);
+    if (state) state.lastRefreshTime = 0.0;
     LNScheduleStackRefresh(rootList);
 }
 
@@ -774,7 +789,6 @@ static void LNStackListLayoutGroupedHook(id self, SEL cmd, id view, NSUInteger i
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
     UIView *rootList = LNStackListForCell((UIView *)self);
     if (!rootList) return;
-    LNRefreshStackListNow(rootList);
     LNScheduleStackRefresh(rootList);
 }
 
@@ -787,18 +801,20 @@ static void LNShortLookDimmingHook(id self, SEL cmd, CGAffineTransform transform
     UIView *rootList = LNStackListForCell(shortLook);
     if (!rootList) return;
     LNStackListState *state = objc_getAssociatedObject(rootList, LNStackListStateKey);
-    if (!state || !state.cards.count) return;
-    // Immediately re-suppress system _stackDimmingView if this shortLook is a rear card,
-    // and synchronously adjudicate the stack so newly tucked cards never flash white.
-    for (LGNotificationPlatterView *overlay in state.cards.allObjects) {
-        LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
-        if (entry.shortLook == shortLook && overlay.notificationStackDepth > 0) {
-            LNApplyRearStackContent(entry, overlay, overlay.notificationStackDepth);
-            break;
+    if (!state || state.cards.count < 2) return;
+    // Only suppress system _stackDimmingView in-place if this card is already stacked or scaled down;
+    // coalesce full stack adjudication asynchronously to avoid O(N^3) main-thread stalls.
+    BOOL scaledRear = (fabs(transform.a - 1.0) > 0.005 || fabs(transform.d - 1.0) > 0.005);
+    if (scaledRear || state.hasAnyStackedCard) {
+        for (LGNotificationPlatterView *overlay in state.cards.allObjects) {
+            LNStackRegistration *entry = objc_getAssociatedObject(overlay, LNStackRegistrationKey);
+            if (entry.shortLook == shortLook && overlay.notificationStackDepth > 0) {
+                LNApplyRearStackContent(entry, overlay, overlay.notificationStackDepth);
+                break;
+            }
         }
+        LNScheduleStackRefresh(rootList);
     }
-    LNRefreshStackListNow(rootList);
-    LNScheduleStackRefresh(rootList);
 }
 
 static void LNGroupListSetLegibilityHook(id self, SEL cmd, id settings) {
@@ -1093,21 +1109,44 @@ static void LNHostingLayout(id self, SEL cmd) {
     LNScanHostingTree(hosting);
 }
 
+static BOOL LNIsActionControlView(UIView *view) {
+    if (!view) return NO;
+    static Class cSwipe = Nil, cToggle = Nil, cClear = Nil, cQuick = Nil;
+    static BOOL resolved = NO;
+    if (!resolved) {
+        cSwipe = objc_lookUpClass("PLPlatterActionButton");
+        cToggle = objc_lookUpClass("NCToggleControl");
+        cClear = objc_lookUpClass("NCClickInteractionPresentedControl");
+        cQuick = objc_lookUpClass("CSQuickActionsButton");
+        if (cSwipe && cToggle && cClear && cQuick) resolved = YES;
+    }
+    Class cls = [view class];
+    return cls == cSwipe || cls == cToggle || cls == cClear || cls == cQuick;
+}
+
 static void LNMaterialLayout(id self, SEL cmd) {
     if (LNOrigMaterialLayout) ((void (*)(id, SEL))LNOrigMaterialLayout)(self, cmd);
     if (!NSThread.isMainThread || !(LGBackboardIsReady() && LGNotificationModuleEnabled())) return;
     UIView *material = (UIView *)self;
-    UIView *platter = LNMaterialPlatterHost(material);
-    if (!platter) {
-        UIView *parent = material.superview;
-        if (parent) {
-            LGRefreshNotificationActionView(parent);
-            if (parent.superview) LGRefreshNotificationActionView(parent.superview);
-        }
+    if (objc_getAssociatedObject(material, LNOverlayKey)) {
+        LNUpdateMaterial(material);
         return;
     }
-    if (objc_getAssociatedObject(material, LNOverlayKey) || LNIsTargetPlatter(platter))
+    UIView *parent = material.superview;
+    if (!parent) return;
+    if (LNIsActionControlView(parent)) {
+        LGRefreshNotificationActionView(parent);
+        return;
+    }
+    UIView *grandparent = parent.superview;
+    if (grandparent && LNIsActionControlView(grandparent)) {
+        LGRefreshNotificationActionView(grandparent);
+        return;
+    }
+    UIView *platter = LNMaterialPlatterHost(material);
+    if (platter && LNIsTargetPlatter(platter)) {
         LNUpdateMaterial(material);
+    }
 }
 
 static BOOL LNInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original) {
@@ -1390,7 +1429,9 @@ void LGNotificationModuleInstall(void) {
             if (LGBackboardIsReady() && LGNotificationModuleEnabled()) {
                 LGRefreshAllTrackedActionGlass();
                 LNRefreshAllTrackedStackLists();
-                LNScheduleVisibleScans();
+                NSUInteger generation = ++LNScanGeneration;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{ LNScanVisibleWindows(generation); });
             }
         });
         LGRegisterLegibilityChangeCallback(^{

@@ -1,6 +1,6 @@
 Package: com.ning.liquidglass27
 Name: LiquidGlass 27
-Version: 0.1.5
+Version: 0.1.6
 Architecture: iphoneos-arm64
 Description: Unified iOS 27 Theseus Clear Metal liquid glass engine for Notifications, Folders, and Dock — single backboardd backend, single SpringBoard frontend, and native Settings toggles & sliders.
 Depends: mobilesubstrate, preferenceloader, firmware (>= 17.0)
