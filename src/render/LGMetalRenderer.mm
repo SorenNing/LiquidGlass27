@@ -1,8 +1,10 @@
 #import "LGMetalRenderer.h"
 #import "../config/LGConfig.h"
 
+extern "C" {
 extern const unsigned char kLGMetallibData[];
 extern const unsigned int kLGMetallibLength;
+}
 
 @interface LGMetalRenderer ()
 @property (nonatomic, strong) id<MTLRenderPipelineState> glassPipeline;
