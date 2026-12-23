@@ -5,13 +5,15 @@
 static NSString *const kLGPrefsDomain = @"com.ning.liquidglass27";
 static char const *const kLGPrefsChangedNotify = "com.ning.liquidglass27/prefsChanged";
 
-@implementation LGPrefsRootController
+@implementation LGPrefsRootController {
+  NSMutableArray *_lgSpecifiers;
+}
 
 - (NSArray *)specifiers {
-  if (!_specifiers) {
-    _specifiers = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
+  if (!_lgSpecifiers) {
+    _lgSpecifiers = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
   }
-  return _specifiers;
+  return _lgSpecifiers;
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {

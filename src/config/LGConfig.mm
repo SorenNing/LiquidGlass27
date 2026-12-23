@@ -4,7 +4,6 @@
 
 NSNotificationName const LGConfigDidChangeNotification = @"LGConfigDidChangeNotification";
 static NSString *const kLGSuiteName = @"com.ning.liquidglass27";
-static char const *const kLGNotifyName = "com.ning.liquidglass27/prefsChanged";
 
 static NSString *LGResolveJBPath(NSString *subpath) {
   // Support RootHide libroothide jbroot() if present, else Rootless /var/jb, else rootful.
