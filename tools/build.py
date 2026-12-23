@@ -88,16 +88,16 @@ def main():
     run(["xcrun", "-sdk", "iphoneos", "metallib", air_path, "-o", metallib_path])
 
     # Embed metallib directly into the dylib so RootHide/Rootless never fails to locate it
-    metallib_c = os.path.join(build_dir, "LGMetallibData.c")
+    metallib_cpp = os.path.join(build_dir, "LGMetallibData.cpp")
     raw_bytes = open(metallib_path, "rb").read()
-    with open(metallib_c, "w", encoding="utf-8") as fp:
+    with open(metallib_cpp, "w", encoding="utf-8") as fp:
         fp.write("#include <stddef.h>\n")
-        fp.write("const unsigned char kLGMetallibData[] = {\n")
+        fp.write('extern "C" const unsigned char kLGMetallibData[] = {\n')
         for i in range(0, len(raw_bytes), 16):
             chunk = ", ".join(f"0x{b:02x}" for b in raw_bytes[i:i+16])
             fp.write(f"  {chunk},\n")
         fp.write("};\n")
-        fp.write(f"const unsigned int kLGMetallibLength = {len(raw_bytes)};\n")
+        fp.write(f'extern "C" const unsigned int kLGMetallibLength = {len(raw_bytes)};\n')
 
     # 2. Compile Tweak dylib
     tweak_dylib = os.path.join(build_dir, "LiquidGlass27.dylib")
@@ -128,7 +128,7 @@ def main():
     if is_roothide and os.path.exists("/opt/theos/lib/iphone/roothide/libroothide.dylib"):
         tweak_link += ["-L/opt/theos/lib/iphone/roothide", "-Wl,-needed-lroothide"]
 
-    run([clang] + common_flags + [metallib_c] + CORE_CPP + TWEAK_OBJCXX + extra_lib_dirs + tweak_link + ["-o", tweak_dylib])
+    run([clang] + common_flags + [metallib_cpp] + CORE_CPP + TWEAK_OBJCXX + extra_lib_dirs + tweak_link + ["-o", tweak_dylib])
     run(["strip", "-x", tweak_dylib])
 
     # 3. Compile Preferences Bundle
