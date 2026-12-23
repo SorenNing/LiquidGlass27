@@ -1,6 +1,9 @@
 #import "LGMetalRenderer.h"
 #import "../config/LGConfig.h"
 
+extern const unsigned char kLGMetallibData[];
+extern const unsigned int kLGMetallibLength;
+
 @interface LGMetalRenderer ()
 @property (nonatomic, strong) id<MTLRenderPipelineState> glassPipeline;
 @property (nonatomic, strong) id<MTLRenderPipelineState> blurPipeline;
@@ -48,6 +51,13 @@
 
 - (id<MTLLibrary>)loadShaderLibrary {
   NSError *error = nil;
+  if (kLGMetallibLength > 0) {
+    dispatch_data_t data = dispatch_data_create(kLGMetallibData, kLGMetallibLength,
+                                                dispatch_get_main_queue(), DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    id<MTLLibrary> embedded = [_device newLibraryWithData:data error:&error];
+    if (embedded) return embedded;
+  }
+
   NSString *bundlePath = [LGConfig resourceBundlePath];
   NSString *metallibPath = [bundlePath stringByAppendingPathComponent:@"LiquidGlass27.metallib"];
   if ([[NSFileManager defaultManager] fileExistsAtPath:metallibPath]) {

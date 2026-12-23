@@ -5,15 +5,27 @@
 static NSString *const kLGPrefsDomain = @"com.ning.liquidglass27";
 static char const *const kLGPrefsChangedNotify = "com.ning.liquidglass27/prefsChanged";
 
-@implementation LGPrefsRootController {
-  NSMutableArray *_lgSpecifiers;
-}
+@implementation LGPrefsRootController
 
 - (NSArray *)specifiers {
-  if (!_lgSpecifiers) {
-    _lgSpecifiers = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
+  NSArray *existing = nil;
+  @try {
+    existing = [self valueForKey:@"_specifiers"];
+  } @catch (NSException *e) {
+    existing = nil;
   }
-  return _lgSpecifiers;
+  if (!existing || existing.count == 0) {
+    NSArray *loaded = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    if (loaded) {
+      NSMutableArray *mutable = [loaded mutableCopy];
+      @try {
+        [self setValue:mutable forKey:@"_specifiers"];
+      } @catch (NSException *e) {
+      }
+      existing = mutable;
+    }
+  }
+  return existing;
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -24,9 +36,13 @@ static char const *const kLGPrefsChangedNotify = "com.ning.liquidglass27/prefsCh
   id val = dict[key];
   if (val) return val;
 
-  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:kLGPrefsDomain];
+  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:kLGSuiteNameForPrefs()];
   val = [defaults objectForKey:key];
   return val ?: [specifier propertyForKey:@"default"];
+}
+
+static NSString *kLGSuiteNameForPrefs(void) {
+  return kLGPrefsDomain;
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
@@ -34,6 +50,10 @@ static char const *const kLGPrefsChangedNotify = "com.ning.liquidglass27/prefsCh
   if (!key) return;
 
   NSString *path = [LGConfig preferencesPath];
+  NSString *dir = [path stringByDeletingLastPathComponent];
+  if (dir.length > 0) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  }
   NSMutableDictionary *dict = [[NSMutableDictionary alloc] initWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
   if (value) {
     dict[key] = value;

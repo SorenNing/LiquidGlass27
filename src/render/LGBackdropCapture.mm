@@ -33,9 +33,12 @@ static void LGSetRecursionGuard(BOOL active) {
   if (!window || CGRectIsEmpty(windowRect) || density <= 0.0 || LGIsRecursionGuarded()) {
     return nil;
   }
+  if (window.hidden || CGRectIsEmpty(window.bounds)) return nil;
 
   NSUInteger texW = (NSUInteger)MAX(1.0, ceil(windowRect.size.width * density));
   NSUInteger texH = (NSUInteger)MAX(1.0, ceil(windowRect.size.height * density));
+  if (texW > 2048 || texH > 2048) return nil;
+
   id<MTLTexture> tex = [self ensureTexture:existingTexture width:texW height:texH];
   if (!tex) return nil;
 
@@ -63,19 +66,22 @@ static void LGSetRecursionGuard(BOOL active) {
   CGColorSpaceRelease(cs);
 
   if (ctx) {
-    // Flip Y for UIKit top-left coordinates -> Metal texture top-left coordinates.
     CGContextTranslateCTM(ctx, 0.0, (CGFloat)texH);
     CGContextScaleCTM(ctx, density, -density);
     CGContextTranslateCTM(ctx, -windowRect.origin.x, -windowRect.origin.y);
 
-    // Fill window background color first in case root layer is transparent.
-    if (window.backgroundColor) {
-      CGContextSetFillColorWithColor(ctx, window.backgroundColor.CGColor);
-      CGContextFillRect(ctx, windowRect);
+    UIColor *bg = window.backgroundColor;
+    if (!bg || [bg isEqual:[UIColor clearColor]]) {
+      bg = [UIColor systemBackgroundColor];
     }
+    CGContextSetFillColorWithColor(ctx, bg.CGColor);
+    CGContextFillRect(ctx, windowRect);
 
-    CALayer *targetLayer = window.layer.presentationLayer ?: window.layer;
-    [targetLayer renderInContext:ctx];
+    // Safe hierarchy capture without deadlocking transitions/CAMetalLayer
+    UIGraphicsPushContext(ctx);
+    [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
+    UIGraphicsPopContext();
+
     CGContextRelease(ctx);
   }
 
@@ -91,7 +97,6 @@ static void LGSetRecursionGuard(BOOL active) {
          bytesPerRow:bytesPerRow];
 
   if (outDarkness) {
-    // Sample a sparse 4x4 grid to compute perceived backdrop darkness (0 = light, 1 = dark).
     double lumaSum = 0.0;
     int samples = 0;
     NSUInteger stepX = MAX(1UL, texW / 4);
@@ -123,6 +128,8 @@ static void LGSetRecursionGuard(BOOL active) {
 
   NSUInteger texW = (NSUInteger)MAX(1.0, ceil(boundsRect.size.width * density));
   NSUInteger texH = (NSUInteger)MAX(1.0, ceil(boundsRect.size.height * density));
+  if (texW > 1024 || texH > 1024) return nil;
+
   id<MTLTexture> tex = [self ensureTexture:existingTexture width:texW height:texH];
   if (!tex) return nil;
 
@@ -146,7 +153,9 @@ static void LGSetRecursionGuard(BOOL active) {
     CGContextTranslateCTM(ctx, 0.0, (CGFloat)texH);
     CGContextScaleCTM(ctx, density, -density);
     CGContextTranslateCTM(ctx, -boundsRect.origin.x, -boundsRect.origin.y);
-    [view.layer renderInContext:ctx];
+    UIGraphicsPushContext(ctx);
+    [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:NO];
+    UIGraphicsPopContext();
     CGContextRelease(ctx);
   }
 

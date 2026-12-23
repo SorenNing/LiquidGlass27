@@ -4,6 +4,7 @@
 #import "../config/LGConfig.h"
 #import "../render/LGGlassSurfaceView.h"
 #import "../render/LGLensController.h"
+#import "../render/LGMetalRenderer.h"
 
 static const void *kLGTabBarSurfaceKey = &kLGTabBarSurfaceKey;
 static const void *kLGTabBarLensKey = &kLGTabBarLensKey;
@@ -15,6 +16,7 @@ static IMP orig_tabbar_touchesEnded = NULL;
 static IMP orig_tabbar_touchesCancelled = NULL;
 
 static void LGEnsureTabBarGlass(UITabBar *bar) {
+  if (![LGMetalRenderer sharedRenderer].isReady) return;
   LGConfig *cfg = [LGConfig sharedConfig];
   LGGlassSurfaceView *surface = objc_getAssociatedObject(bar, kLGTabBarSurfaceKey);
   if (!surface) {

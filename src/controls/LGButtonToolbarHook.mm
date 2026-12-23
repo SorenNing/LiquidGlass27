@@ -18,13 +18,13 @@ static BOOL LGIsGlassEligibleButton(UIButton *btn) {
   if (CGRectIsEmpty(btn.bounds)) return NO;
   if (btn.bounds.size.width < 28.0 || btn.bounds.size.height < 28.0) return NO;
   if (btn.bounds.size.width > 340.0 || btn.bounds.size.height > 90.0) return NO;
-  // Apply to pill/capsule/bar buttons or buttons with visible background/tinted style
-  if (btn.buttonType == UIButtonTypeSystem || btn.backgroundColor != nil || btn.layer.cornerRadius >= 12.0) {
+  NSString *btnCls = NSStringFromClass([btn class]);
+  if ([btnCls hasPrefix:@"_UI"] || [btnCls containsString:@"BackButton"]) return NO;
+  if (btn.backgroundColor != nil || btn.layer.cornerRadius >= 12.0) {
     UIView *sv = btn.superview;
     while (sv) {
       NSString *cls = NSStringFromClass([sv class]);
-      if ([cls containsString:@"UIToolbar"] || [cls containsString:@"UINavigationBar"] ||
-          [cls containsString:@"_UIButtonBar"]) {
+      if ([cls containsString:@"UIToolbar"]) {
         return YES;
       }
       sv = sv.superview;

@@ -101,9 +101,13 @@ static void hook_navbar_layoutSubviews(UINavigationBar *self, SEL _cmd) {
   }
   CGFloat topInset = self.window ? self.window.safeAreaInsets.top : 0.0;
   CGRect frame = CGRectMake(0, -topInset, self.bounds.size.width, self.bounds.size.height + topInset + 20.0);
-  blurView.frame = frame;
+  if (!CGRectEqualToRect(blurView.frame, frame)) {
+    blurView.frame = frame;
+  }
   [self sendSubviewToBack:blurView];
-  [blurView refreshFrost];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [blurView refreshFrost];
+  });
 }
 
 void LGInstallProgressiveBlurHooks(void) {

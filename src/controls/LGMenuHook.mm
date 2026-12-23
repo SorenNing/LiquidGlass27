@@ -3,6 +3,7 @@
 #import "LGHookUtils.h"
 #import "../config/LGConfig.h"
 #import "../render/LGGlassSurfaceView.h"
+#import "../render/LGMetalRenderer.h"
 
 static const void *kLGMenuSurfaceKey = &kLGMenuSurfaceKey;
 static IMP orig_menu_layoutSubviews = NULL;
@@ -12,7 +13,7 @@ static void hook_menu_layoutSubviews(UIView *self, SEL _cmd) {
     ((void (*)(id, SEL))orig_menu_layoutSubviews)(self, _cmd);
   }
   LGConfig *cfg = [LGConfig sharedConfig];
-  if (!cfg.enabled || !cfg.enableMenu) return;
+  if (!cfg.enabled || !cfg.enableMenu || ![LGMetalRenderer sharedRenderer].isReady) return;
 
   LGGlassSurfaceView *surface = objc_getAssociatedObject(self, kLGMenuSurfaceKey);
   if (!surface) {
