@@ -1,0 +1,27 @@
+name: Build LiquidGlass27 Dual-Arch
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-roothide:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build arm64e (RootHide)
+        run: python3 tools/build.py --arch arm64e --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiquidGlass27-1.0.0-arm64e
+          path: dist/*.deb
+
+  build-rootless:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build arm64 (Rootless)
+        run: python3 tools/build.py --arch arm64 --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiquidGlass27-1.0.0-arm64
+          path: dist/*.deb

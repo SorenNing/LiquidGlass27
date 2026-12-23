@@ -1,0 +1,7 @@
+build/
+dist/
+*.deb
+*.air
+*.metallib
+.DS_Store
+__pycache__/

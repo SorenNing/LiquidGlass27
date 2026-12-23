@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>items</key>
+  <array>
+    <dict>
+      <key>cell</key>
+      <string>PSGroupCell</string>
+      <key>footerText</key>
+      <string>1:1 复刻 @glass-hq/liquid-glass 光学配方与物理引擎，支持常规与透明双材质切换，修改后实时生效。</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>Enabled</string>
+      <key>label</key>
+      <string>启用 LiquidGlass27</string>
+    </dict>
+
+    <dict>
+      <key>cell</key>
+      <string>PSGroupCell</string>
+      <key>label</key>
+      <string>玻璃材质与外观</string>
+      <key>footerText</key>
+      <string>常规 (Regular)：标准磨砂并调和色调；透明 (Clear)：高通透并带有明亮高光边缘。菜单始终强制常规以保持清晰可读。</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSegmentCell</string>
+      <key>default</key>
+      <integer>0</integer>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>MaterialMode</string>
+      <key>validTitles</key>
+      <array>
+        <string>常规 (Regular)</string>
+        <string>透明 (Clear)</string>
+      </array>
+      <key>validValues</key>
+      <array>
+        <integer>0</integer>
+        <integer>1</integer>
+      </array>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSegmentCell</string>
+      <key>default</key>
+      <integer>0</integer>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>AppearanceMode</string>
+      <key>validTitles</key>
+      <array>
+        <string>自动</string>
+        <string>浅色</string>
+        <string>深色</string>
+      </array>
+      <key>validValues</key>
+      <array>
+        <integer>0</integer>
+        <integer>1</integer>
+        <integer>2</integer>
+      </array>
+    </dict>
+
+    <dict>
+      <key>cell</key>
+      <string>PSGroupCell</string>
+      <key>label</key>
+      <string>全套 UIKit 控件</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>EnableTabBar</string>
+      <key>label</key>
+      <string>浮动标签栏与水滴融合</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>EnableSwitch</string>
+      <key>label</key>
+      <string>开关升起透镜 (Switch)</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>EnableSlider</string>
+      <key>label</key>
+      <string>滑块升起透镜 (Slider)</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>EnableSegmented</string>
+      <key>label</key>
+      <string>分段控件透镜 (Segmented)</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>EnableButtonToolbar</string>
+      <key>label</key>
+      <string>按钮与工具栏 (Button / Toolbar)</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>EnableMenu</string>
+      <key>label</key>
+      <string>上下文菜单 (Menu)</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>EnableProgressiveBlur</string>
+      <key>label</key>
+      <string>导航栏渐进模糊 (Progressive Blur)</string>
+    </dict>
+
+    <dict>
+      <key>cell</key>
+      <string>PSGroupCell</string>
+      <key>label</key>
+      <string>物理与交互细节</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSwitchCell</string>
+      <key>default</key>
+      <true/>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>EnableFingerGlow</string>
+      <key>label</key>
+      <string>指尖跟随光斑</string>
+    </dict>
+    <dict>
+      <key>cell</key>
+      <string>PSSliderCell</string>
+      <key>default</key>
+      <real>8.0</real>
+      <key>defaults</key>
+      <string>com.ning.liquidglass27</string>
+      <key>key</key>
+      <string>GroupSpacing</string>
+      <key>max</key>
+      <real>24.0</real>
+      <key>min</key>
+      <real>0.0</real>
+      <key>showValue</key>
+      <true/>
+    </dict>
+
+    <dict>
+      <key>cell</key>
+      <string>PSGroupCell</string>
+    </dict>
+    <dict>
+      <key>action</key>
+      <string>resetDefaults:</string>
+      <key>cell</key>
+      <string>PSButtonCell</string>
+      <key>label</key>
+      <string>恢复默认参数</string>
+    </dict>
+  </array>
+  <key>title</key>
+  <string>LiquidGlass27</string>
+</dict>
+</plist>
