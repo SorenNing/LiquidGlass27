@@ -36,8 +36,11 @@ extern NSNotificationName const LGConfigDidChangeNotification;
 + (instancetype)sharedConfig;
 + (NSString *)preferencesPath;
 + (NSString *)resourceBundlePath;
++ (NSString *)diagnosticLogPath;
 - (void)reload;
 
 @end
+
+void LG27DiagLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 
 NS_ASSUME_NONNULL_END

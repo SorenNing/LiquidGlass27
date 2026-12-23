@@ -14,6 +14,8 @@ extern void LGInstallProgressiveBlurHooks(void);
 __attribute__((constructor))
 static void LG27Initialize(void) {
   @autoreleasepool {
+    NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"unknown";
+    LG27DiagLog(@"ctor-enter bundle=%@", bid);
     [LGConfig sharedConfig];
     [LGMetalRenderer sharedRenderer];
 
@@ -24,5 +26,6 @@ static void LG27Initialize(void) {
     LGInstallButtonToolbarHooks();
     LGInstallMenuHooks();
     LGInstallProgressiveBlurHooks();
+    LG27DiagLog(@"hooks-installed ready=%d", [LGMetalRenderer sharedRenderer].isReady);
   }
 }

@@ -16,6 +16,7 @@ static char const *const kLGPrefsChangedNotify = "com.ning.liquidglass27/prefsCh
   }
   if (!existing || existing.count == 0) {
     NSArray *loaded = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    LG27DiagLog(@"Prefs loaded specifiers count=%lu", (unsigned long)loaded.count);
     if (loaded) {
       NSMutableArray *mutable = [loaded mutableCopy];
       @try {

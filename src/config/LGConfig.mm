@@ -58,6 +58,47 @@ static void LGConfigNotifyCallback(CFNotificationCenterRef center,
   return @"/var/jb/Library/Application Support/LiquidGlass27/LiquidGlass27.bundle";
 }
 
++ (NSString *)diagnosticLogPath {
+  return @"/var/mobile/Library/Caches/LG27Diag.log";
+}
+
+void LG27DiagLog(NSString *format, ...) {
+  if (!format) return;
+  va_list args;
+  va_start(args, format);
+  NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
+  va_end(args);
+
+  NSString *proc = [NSProcessInfo processInfo].processName ?: @"unknown";
+  NSString *line = [NSString stringWithFormat:@"[%@] %@\n", proc, msg];
+  NSLog(@"[LG27] %@", msg);
+
+  static dispatch_queue_t logQueue = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    logQueue = dispatch_queue_create("com.ning.liquidglass27.diaglog", DISPATCH_QUEUE_SERIAL);
+  });
+  dispatch_async(logQueue, ^{
+    NSString *path = [LGConfig diagnosticLogPath];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+    if (attrs && [attrs fileSize] > 262144) {
+      [fm removeItemAtPath:path error:nil];
+    }
+    NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (![fm fileExistsAtPath:path]) {
+      [data writeToFile:path atomically:NO];
+    } else {
+      NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+      if (fh) {
+        [fh seekToEndOfFile];
+        [fh writeData:data];
+        [fh closeFile];
+      }
+    }
+  });
+}
+
 - (instancetype)init {
   self = [super init];
   if (self) {

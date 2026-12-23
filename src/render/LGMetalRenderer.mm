@@ -55,7 +55,11 @@ extern const unsigned int kLGMetallibLength;
     dispatch_data_t data = dispatch_data_create(kLGMetallibData, kLGMetallibLength,
                                                 dispatch_get_main_queue(), DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     id<MTLLibrary> embedded = [_device newLibraryWithData:data error:&error];
-    if (embedded) return embedded;
+    if (embedded) {
+      LG27DiagLog(@"Loaded embedded metallib (%u bytes)", kLGMetallibLength);
+      return embedded;
+    }
+    LG27DiagLog(@"Embedded metallib failed: %@", error.localizedDescription);
   }
 
   NSString *bundlePath = [LGConfig resourceBundlePath];
@@ -63,15 +67,22 @@ extern const unsigned int kLGMetallibLength;
   if ([[NSFileManager defaultManager] fileExistsAtPath:metallibPath]) {
     NSURL *url = [NSURL fileURLWithPath:metallibPath];
     id<MTLLibrary> lib = [_device newLibraryWithURL:url error:&error];
-    if (lib) return lib;
+    if (lib) {
+      LG27DiagLog(@"Loaded bundle metallib: %@", metallibPath);
+      return lib;
+    }
   }
 
   NSBundle *selfBundle = [NSBundle bundleForClass:[self class]];
   NSString *localPath = [selfBundle pathForResource:@"LiquidGlass27" ofType:@"metallib"];
   if (localPath) {
     id<MTLLibrary> lib = [_device newLibraryWithURL:[NSURL fileURLWithPath:localPath] error:&error];
-    if (lib) return lib;
+    if (lib) {
+      LG27DiagLog(@"Loaded selfBundle metallib: %@", localPath);
+      return lib;
+    }
   }
+  LG27DiagLog(@"CRITICAL: No metallib found!");
   return nil;
 }
 
@@ -98,6 +109,8 @@ extern const unsigned int kLGMetallibLength;
   _blurPipeline = [self pipelineWithLibrary:lib fragmentName:@"lgBlurPyramidFragment"];
   _frostPipeline = [self pipelineWithLibrary:lib fragmentName:@"lgFrostFragment"];
   _isReady = (_glassPipeline != nil && _blurPipeline != nil && _frostPipeline != nil);
+  LG27DiagLog(@"Metal pipelines ready=%d (glass=%d blur=%d frost=%d)",
+              _isReady, _glassPipeline != nil, _blurPipeline != nil, _frostPipeline != nil);
 }
 
 - (nullable id<MTLTexture>)createMipmappedTextureWithWidth:(NSUInteger)width
