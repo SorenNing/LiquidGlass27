@@ -125,8 +125,7 @@ def main():
         "-bundle",
         "-framework", "Foundation",
         "-framework", "UIKit",
-        "-F", f"{sdk}/System/Library/PrivateFrameworks",
-        "-framework", "Preferences",
+        "-Wl,-undefined,dynamic_lookup",
     ]
     run([clang] + common_flags + PREFS_OBJCXX + prefs_link + ["-o", prefs_bin])
     run(["strip", "-x", prefs_bin])
